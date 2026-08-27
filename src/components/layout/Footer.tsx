@@ -81,12 +81,8 @@ export function Footer() {
       </div>
 
       <div className="border-t border-line">
-        <div className="container-site flex flex-col items-center justify-between gap-3 py-6 font-mono text-xs text-faint sm:flex-row">
+        <div className="container-site py-6 font-mono text-xs text-faint">
           <p>© {new Date().getFullYear()} {site.name}. All rights reserved.</p>
-          <p className="flex items-center gap-2">
-            <span className="inline-block size-1.5 rounded-full bg-emerald-400/80" aria-hidden />
-            Designed &amp; engineered with Next.js
-          </p>
         </div>
       </div>
     </footer>

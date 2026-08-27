@@ -1,4 +1,4 @@
-# AI Engineer Portfolio — Premium Client-Attraction Website
+# AI Engineer Portfolio
 
 A production-quality personal portfolio for an **AI Engineer / Automation specialist**, built to attract founders, agencies, and technical decision-makers.
 
