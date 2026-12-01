@@ -60,7 +60,15 @@ Append an object to the array in `src/data/projects.ts`. Only these fields are r
 title, slug, shortDescription, category, status, technologies
 ```
 
-Everything else (`problem`, `solution`, `architecture`, `workflow`, `aiComponents`, `automationComponents`, `challenges`, `outcomes`, `lessons`, `githubUrl`, `liveUrl`, `featured`) is optional and renders only when present. The case-study page, project grid, sitemap entry, and prev/next pager all update automatically. Architecture trees render as diagrams via the recursive `architecture` field.
+Everything else (`problem`, `solution`, `architecture`, `workflow`, `aiComponents`, `automationComponents`, `challenges`, `outcomes`, `lessons`, `githubUrl`, `liveUrl`, `workflowFile`, `featured`) is optional and renders only when present. The case-study page, project grid, sitemap entry, and prev/next pager all update automatically. Architecture trees render as diagrams via the recursive `architecture` field.
+
+### Public workflow exports
+
+The five n8n examples in `public/workflows/` are served from `/workflows/` and
+linked from their project case studies. They are sanitized samples: configure
+your own n8n credentials, webhook IDs, provider keys, account IDs, and
+spreadsheet or Drive IDs before importing and activating a workflow. Never
+publish live credentials or client-specific identifiers in these exports.
 
 ## Before launch checklist
 

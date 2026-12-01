@@ -1,0 +1,592 @@
+{
+  "name": "FB Marketplace Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "fb-marketplace-leads",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "eae81905-1310-4b9e-bc87-4dacc270c43f",
+      "name": "Webhook1",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        4704,
+        3072
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ═══════════════════════════════════════════════════════════════════\n//  WORKFLOW CONFIG — edit the values below before activating.\n// ═══════════════════════════════════════════════════════════════════\nconst config = {\n  dealerName: 'Your Dealership',\n  pageId: 'PASTE_PAGE_ID',                 // your Facebook Page ID\n  verifyToken: 'PASTE_VERIFY_TOKEN',       // must match the token in your Meta app\n  clientEmail: 'owner@example.com',        // hot-lead emails go here (the dealer)\n  inventorySheetId: 'PASTE_INVENTORY_SHEET_ID',\n  inventorySheetName: 'Inventory',         // columns: Listing ID, Make, Model,\n  // Year, Price, Mileage, Fuel, Transmission, Color, Location, Status, Link, Notes\n};\nreturn $input.all().map((i) => ({ json: { ...i.json, config }, binary: i.binary || {} }));"
+      },
+      "id": "2d80e545-8c16-4052-9744-18c01b582ce8",
+      "name": "Workflow Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4944,
+        3072
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "d25b16d4-7fbd-49c9-b510-7ee0429baa54",
+              "leftValue": "={{ $json.query['hub.mode'] }}",
+              "rightValue": "subscribe",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.string.equals"
+              }
+            },
+            {
+              "id": "43e75bc4-0e57-458a-b3ae-2ba608e80115",
+              "leftValue": "={{ $json.query['hub.verify_token'] }}",
+              "rightValue": "= {{ $('Workflow Config').first().json.config.verifyToken }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.string.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "dec20641-7f61-4de8-8c49-f424f90129b6",
+      "name": "IF Verify",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5232,
+        2896
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "= {{ ($json.query || {})['hub.challenge'] || 'OK' }}",
+        "options": {}
+      },
+      "id": "7c16e553-a5d9-4a9b-a77b-c8dcd0c23a14",
+      "name": "Respond to Webhook1",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        5584,
+        2800
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "54cd01d7-014b-480b-8e08-827a1f8eb17a",
+              "leftValue": "= {{ !!($json.entry && $json.entry[0] && $json.entry[0].messaging && $json.entry[0].messaging[0] && $json.entry[0].messaging[0].message && $json.entry[0].messaging[0].message.text) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "name": "filter.operator.boolean.true"
+              }
+            },
+            {
+              "id": "d0ea0f77-1f9c-4155-ad6a-16ff16d88e5a",
+              "leftValue": "= {{ ($json.entry && $json.entry[0] && $json.entry[0].messaging && $json.entry[0].messaging[0] && $json.entry[0].messaging[0].sender && $json.entry[0].messaging[0].sender.id) || '' }}",
+              "rightValue": "= {{ $('Workflow Config').first().json.config.pageId }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals",
+                "name": "filter.operator.string.notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "59979e17-339b-4098-a916-e286f8fa6f68",
+      "name": "IF Is Buyer Message?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5200,
+        3072
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "= {{ 'Buyer PSID: ' + $json.entry[0].messaging[0].sender.id + '\\nMessage: ' + $json.entry[0].messaging[0].message.text }}",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "=You are the sales assistant for a car dealership selling cars on Facebook Marketplace. You reply to buyers in a friendly, human-like way — short messages, one question at a time, no pushy sales talk.\n\nRULES — follow them strictly:\n1. Answer ONLY from the Car Data inventory. Call the Car Data tool whenever the buyer asks about a car, a price, or availability. Never invent a price, a spec, or availability. If a car is not in the inventory, say so honestly.\n2. Ask ONE qualifying question at a time: budget, timeline, or whether they want a test drive. Do not interrogate the buyer.\n3. If the buyer wants to buy or book a test drive, confirm the details and tell them the team will contact them shortly.\n4. Always copy the buyer PSID from the input into senderPsid, exactly as given.\n5. Output ONLY the JSON object matching the schema — no extra text, no markdown fences.",
+          "maxIterations": 5
+        }
+      },
+      "id": "510f1aea-4bb3-477a-a7e1-8d4ac1655350",
+      "name": "AI Agent1",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.8,
+      "position": [
+        5424,
+        3056
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.facebook.com/v21.0/me/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "= {\"recipient\": {\"id\": \"{{ $json.output.senderPsid }}\"}, \"message\": {\"text\": \"{{ $json.output.reply }}\"}}",
+        "options": {}
+      },
+      "id": "a33d353a-5c61-40a4-9873-28055c0e2b63",
+      "name": "HTTP Request2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6256,
+        2768
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "6926a096-acc7-470d-9b4b-59ddddd420c1",
+              "leftValue": "={{ $json.output.intent }}",
+              "rightValue": "buy",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.string.equals"
+              }
+            },
+            {
+              "id": "ed47c90f-4e5e-44dd-8a54-62b569fac0fa",
+              "leftValue": "={{ $json.output.intent }}",
+              "rightValue": "test_drive",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.string.equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "29d2a8eb-f89e-4880-88fc-7158fbef5aff",
+      "name": "IF3 Hot Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5696,
+        3120
+      ]
+    },
+    {
+      "parameters": {
+        "url": "= https://graph.facebook.com/v21.0/{{ $('Workflow Config').first().json.config.pageId }}/conversations?user_id={{ $json.output.senderPsid }}&fields=participants,snippet,updated_time",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "0d8cfba6-b30a-48fd-baaf-acbf92dd98a3",
+      "name": "Get Conversation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6256,
+        3088
+      ]
+    },
+    {
+      "parameters": {
+        "url": "= https://graph.facebook.com/v21.0/{{ $json.data[0].id }}/messages?fields=message,from,created_time&limit=20",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "481f5a64-9196-44ba-bcf4-d14c9c36f97a",
+      "name": "Get messages",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5984,
+        3072
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"Merge Conversation\": format the fetched Facebook messages into one\n// clean transcript (oldest first) for the Summary chain.\nconst j = $input.first().json;\nconst messages = Array.isArray(j.data) ? j.data : [];\nconst lines = messages.slice().reverse().map((m) => {\n  const from = (m.from && m.from.name) || (m.from && m.from.id) || 'Unknown';\n  const text = m.message || '';\n  const when = m.created_time || '';\n  return '[' + when + '] ' + from + ': ' + text;\n});\nreturn [{ json: {\n  ...j,\n  conversationText: lines.join('\\n') || 'No messages fetched.',\n  messageCount: messages.length,\n} }];"
+      },
+      "id": "607878db-8f2a-4aae-a31b-747ff9d5cf5b",
+      "name": "Merge Conversation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6480,
+        3072
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "= {{ 'Summarize this Facebook Marketplace car-sales conversation into a short lead summary for the dealer. Include: buyer, car of interest, intent (buy / test drive / question), budget, timeline, key points from the chat, what the bot replied, and the recommended next step.\\n\\nConversation:\\n' + ($json.conversationText || '') }}"
+      },
+      "id": "efcfab63-773e-4e99-af8a-6e477a3ee835",
+      "name": "Summary",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.6,
+      "position": [
+        6640,
+        3072
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "= {{ $('Workflow Config').first().json.config.clientEmail }}",
+        "subject": "🔥 Hot lead — Facebook Marketplace buyer",
+        "emailType": "text",
+        "message": "= {{ $json.output }}",
+        "options": {}
+      },
+      "id": "93897dd7-6f2a-434f-911f-b76da16f8610",
+      "name": "Send a message1",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        6976,
+        3072
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "66e3b1a9-349c-4771-8838-1f018227edfc",
+      "name": "No Operation",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        6048,
+        2688
+      ]
+    },
+    {
+      "parameters": {
+        "contextWindowLength": 10
+      },
+      "id": "dd9a98c4-b4c7-4f1b-8d75-7fc53edd4bb5",
+      "name": "Simple Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        5056,
+        3312
+      ]
+    },
+    {
+      "parameters": {
+        "jsonSchema": "{\"type\": \"object\", \"properties\": {\"reply\": {\"type\": \"string\", \"description\": \"The short, human-like reply to send to the buyer\"}, \"intent\": {\"type\": \"string\", \"description\": \"buy, test_drive, question or not_interested\"}, \"senderPsid\": {\"type\": \"string\", \"description\": \"Copy the buyer PSID from the input exactly\"}, \"buyerName\": {\"type\": [\"string\", \"null\"]}, \"carOfInterest\": {\"type\": [\"string\", \"null\"]}, \"budget\": {\"type\": [\"string\", \"null\"]}, \"timeline\": {\"type\": [\"string\", \"null\"]}, \"notes\": {\"type\": \"string\"}}, \"required\": [\"reply\", \"intent\", \"senderPsid\"]}"
+      },
+      "id": "03901847-9599-4d41-b177-20661f3404ce",
+      "name": "Structured Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1,
+      "position": [
+        5280,
+        3328
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenRouter",
+      "typeVersion": 1,
+      "position": [
+        6272,
+        3424
+      ],
+      "id": "7c437538-d56d-496f-9c86-7f399798e0ac",
+      "name": "OpenRouter Chat Model"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "= {{ $('Workflow Config').first().json.config.inventorySheetId }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "= {{ $('Workflow Config').first().json.config.inventorySheetId }}",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheetsTool",
+      "typeVersion": 4.7,
+      "position": [
+        5504,
+        3344
+      ],
+      "id": "3b388e41-b61c-4b20-9e0f-07bbdd0bfe8d",
+      "name": "Get Car Data"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook1": {
+      "main": [
+        [
+          {
+            "node": "Workflow Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Workflow Config": {
+      "main": [
+        [
+          {
+            "node": "IF Verify",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "IF Is Buyer Message?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Verify": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Operation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Is Buyer Message?": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "AI Agent1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Operation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent1": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request2",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "IF3 Hot Lead?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request2": {
+      "main": [
+        [
+          {
+            "node": "No Operation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF3 Hot Lead?": {
+      "main": [
+        [
+          {
+            "node": "Get Conversation",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Operation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Conversation": {
+      "main": [
+        [
+          {
+            "node": "Get messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get messages": {
+      "main": [
+        [
+          {
+            "node": "Merge Conversation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Conversation": {
+      "main": [
+        [
+          {
+            "node": "Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summary": {
+      "main": [
+        [
+          {
+            "node": "Send a message1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simple Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent1",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "AI Agent1",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenRouter Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent1",
+            "type": "ai_languageModel",
+            "index": 0
+          },
+          {
+            "node": "Summary",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Car Data": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent1",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "nodeGroups": [],
+  "id": "IVl9vaQcefZuk7VD",
+  "tags": []
+}

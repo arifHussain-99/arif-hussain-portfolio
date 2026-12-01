@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
+  Download,
   Brain,
   Workflow,
   TriangleAlert,
@@ -99,7 +100,7 @@ export default async function ProjectCaseStudyPage({
           {project.shortDescription}
         </p>
         <div className="mt-6 flex flex-wrap items-center gap-4">
-          {(project.githubUrl || project.liveUrl) && (
+          {(project.githubUrl || project.liveUrl || project.workflowFile) && (
             <>
               {project.liveUrl && (
                 <a
@@ -119,6 +120,15 @@ export default async function ProjectCaseStudyPage({
                   className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-line-strong px-4 text-sm text-fg transition-colors hover:border-accent/40 hover:text-accent-strong"
                 >
                   Source Code <ArrowUpRight className="size-4" aria-hidden />
+                </a>
+              )}
+              {project.workflowFile && (
+                <a
+                  href={project.workflowFile}
+                  download
+                  className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-line-strong px-4 text-sm text-fg transition-colors hover:border-accent/40 hover:text-accent-strong"
+                >
+                  Download Workflow <Download className="size-4" aria-hidden />
                 </a>
               )}
             </>

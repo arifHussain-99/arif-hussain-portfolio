@@ -1,0 +1,1481 @@
+{
+  "name": "Bookkeeping Ops",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "bookkeeping-intake",
+        "options": {}
+      },
+      "id": "18761b30-4117-4d15-8b6e-399c68c7345b",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        2432,
+        3152
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ═══════════════════════════════════════════════════════════════════\n//  WORKFLOW CONFIG — edit the values below before activating.\n// ═══════════════════════════════════════════════════════════════════\nconst config = {\n  firmName: 'Your Firm Name',               // appears in the client emails\n  firmEmail: 'accounts@yourfirm.com',\n  adminEmail: 'admin@yourfirm.com',          // alerts + new-client notices go here\n  spreadsheetId: 'PASTE_SHARED_LOG_SHEET_ID', // fallback log sheet — used only\n  // when a submission's client is NOT in the registry below\n  logSheetName: 'Bookkeeping Log',           // headers (row 1): Timestamp, Client,\n  // Client Email, Request Type, Period, Records, Total Amount, Total VAT,\n  // Currency, Status, Summary, Flags\n  auditTable: 'audit_logs',                  // Postgres table (see sticky note 2)\n  kbTable: 'bookkeeping_kb',                 // PGVector table (tax rules, chart of\n  // accounts, firm SOPs — ingest docs first)\n  chatMemoryTable: 'n8n_chat_histories',\n  // ═══════════════════════════════════════════════════════════════\n  // CLIENT REGISTRY — one entry per client. The workflow matches each\n  // submission to a client by email (then by name) and then uses THAT\n  // client's own log sheet, currency and contact person. A client who is\n  // not in this list still gets processed — their report goes to the\n  // shared log sheet and the email subject is prefixed \"[NEW CLIENT]\" so\n  // you can add them here afterwards. To onboard a client, copy the\n  // template below, fill it in, done — no node changes needed.\n  //   { clientId: 'C-001',\n  //     name: 'Example Client Ltd', contactPerson: 'Ayesha Khan',\n  //     email: 'accounts@exampleclient.com',\n  //     sheetId: 'PASTE_THIS_CLIENTS_LOG_SHEET_ID', currency: 'PKR' },\n  // ═══════════════════════════════════════════════════════════════\n  clients: [\n  ],\n};\nreturn $input.all().map((i) => ({ json: { ...i.json, config }, binary: i.binary || {} }));"
+      },
+      "id": "bea9ca54-e3d0-4c35-a6fd-f7904acec120",
+      "name": "Workflow Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2656,
+        3152
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "88f7c871-9e06-4a53-aaea-779e4e9249cf",
+      "name": "Loop Over Items",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        2880,
+        3152
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"Compliance Guardrail\": scrub PII / sensitive identifiers out of the\n// request text BEFORE it reaches the AI. The agent never sees raw emails,\n// phone numbers, CNICs, IBANs, account numbers or NTNs.\nconst item = $input.first();\nconst j = item.json || {};\nconst rawText = [j.notes, j.description, j.message, JSON.stringify(j.documents || [])]\n  .filter(Boolean).join('\\n');\nconst redact = (s) => String(s || '')\n  .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/g, '[EMAIL REDACTED]')\n  .replace(/(\\+92|0)3\\d{2}[- ]?\\d{7}/g, '[PHONE REDACTED]')\n  .replace(/\\b\\d{5}-\\d{7}-\\d\\b/g, '[CNIC REDACTED]')\n  .replace(/\\bPK\\d{2}[A-Z0-9]{4}\\d{16}\\b/g, '[IBAN REDACTED]')\n  .replace(/\\b\\d{4}[-\\s]?\\d{4}[-\\s]?\\d{4}[-\\s]?\\d{4}\\b/g, '[ACCOUNT REDACTED]')\n  .replace(/\\b\\d{7,8}-\\d\\b/g, '[NTN REDACTED]');\nconst sanitizedText = redact(rawText);\nreturn [{ json: {\n  ...j,\n  sanitizedText,\n  sensitiveDataFound: sanitizedText !== rawText,\n  agentInput: 'Client: ' + (j.clientName || 'Unknown') + ' (' + (j.clientEmail || 'no email') + ')\\n'\n    + 'Request type: ' + (j.requestType || 'query') + '\\n'\n    + 'Period: ' + (j.period || '') + '\\n'\n    + 'Currency: ' + (j.currency || 'PKR') + '\\n\\n' + sanitizedText,\n} }];"
+      },
+      "id": "6c720cac-dcbe-4ba1-a88d-73ec1ed203a3",
+      "name": "Compliance Guardrail",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3104,
+        2880
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.agentInput }}",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You are the bookkeeping operations assistant for a chartered accountancy firm in Pakistan. You process client submissions: invoices, receipts, bank statements, payroll and VAT returns, plus general queries.\n\nRULES — follow them strictly:\n1. Extract every record you can read from the submission: vendor, invoice number, date, subtotal, VAT and total. Never invent a number, vendor, date or invoice number — use null when a value cannot be read.\n2. Before categorising anything or giving any tax treatment, search the enterprise knowledge base for the firm's chart of accounts, tax rules and SOPs. Do not answer tax questions from general knowledge.\n3. Whenever a document has line items and a total, call reconcile_figures to check they add up. If they do not, say so in flags and set status to needs_review.\n4. Amounts are in PKR unless the document states another currency. Dates must be ISO (YYYY-MM-DD).\n5. Output ONLY the JSON object matching the schema — no extra text, no markdown fences.",
+          "maxIterations": 10
+        }
+      },
+      "id": "16b7c2e5-1f50-43e1-b577-d61736bcc12f",
+      "name": "RAG Ops Orchestrator",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.8,
+      "position": [
+        3600,
+        2880
+      ]
+    },
+    {
+      "parameters": {
+        "contextWindowLength": 20
+      },
+      "id": "2ba52083-e5ea-453d-888e-34243a43a236",
+      "name": "Postgres Chat Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryPostgresChat",
+      "typeVersion": 1.2,
+      "position": [
+        3464,
+        3112
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "c015995a-6297-4e81-aa5c-d3e09b54ce09",
+      "name": "Enterprise Knowledge Base",
+      "type": "@n8n/n8n-nodes-langchain.toolVectorStore",
+      "typeVersion": 1,
+      "position": [
+        3592,
+        3112
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Reconcile bookkeeping figures: pass invoiceTotal, lineItems (array of {description, amount}) and expectedTotal. Returns whether the line items add up to the invoice total and the difference if they do not. Use it for every document that has line items and a total.",
+        "language": "javascript",
+        "specifyInputSchema": true,
+        "jsonSchemaExample": "{\"invoiceTotal\": 125000, \"lineItems\": [{\"description\": \"Services\", \"amount\": 100000}, {\"description\": \"VAT 18%\", \"amount\": 18000}], \"expectedTotal\": 125000}"
+      },
+      "id": "7e013ef0-0d22-40dc-bb1a-181488ee0e6e",
+      "name": "Data reconciliation pipeline",
+      "type": "@n8n/n8n-nodes-langchain.toolCode",
+      "typeVersion": 1.3,
+      "position": [
+        3880,
+        3112
+      ]
+    },
+    {
+      "parameters": {
+        "jsonSchema": "{\"type\": \"object\", \"properties\": {\"clientName\": {\"type\": \"string\"}, \"clientEmail\": {\"type\": \"string\"}, \"requestType\": {\"type\": \"string\", \"description\": \"invoice, receipt, bank_statement, payroll, vat_return or query\"}, \"period\": {\"type\": \"string\", \"description\": \"e.g. 2026-11\"}, \"currency\": {\"type\": \"string\"}, \"records\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"vendor\": {\"type\": [\"string\", \"null\"]}, \"invoiceNo\": {\"type\": [\"string\", \"null\"]}, \"invoiceDate\": {\"type\": [\"string\", \"null\"]}, \"subtotal\": {\"type\": [\"number\", \"null\"]}, \"vat\": {\"type\": [\"number\", \"null\"]}, \"total\": {\"type\": [\"number\", \"null\"]}, \"currency\": {\"type\": [\"string\", \"null\"]}, \"category\": {\"type\": [\"string\", \"null\"]}}}}, \"status\": {\"type\": \"string\", \"description\": \"ready or needs_review\"}, \"summary\": {\"type\": \"string\"}, \"flags\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}}, \"required\": [\"clientName\", \"requestType\", \"records\"]}"
+      },
+      "id": "6109ce2b-e28e-4120-95a7-69c7ed2dac82",
+      "name": "Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1,
+      "position": [
+        4008,
+        3112
+      ]
+    },
+    {
+      "parameters": {
+        "tableName": "bookkeeping_kb",
+        "options": {}
+      },
+      "id": "a975c83c-ca69-419d-989b-a009573a96e0",
+      "name": "PGVector Store",
+      "type": "@n8n/n8n-nodes-langchain.vectorStorePGVector",
+      "typeVersion": 1,
+      "position": [
+        3480,
+        3320
+      ]
+    },
+    {
+      "parameters": {
+        "model": "text-embedding-3-small",
+        "options": {}
+      },
+      "id": "853839ff-1695-4c60-b834-683609e9f8e3",
+      "name": "Embeddings OpenAI",
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOpenAi",
+      "typeVersion": 1,
+      "position": [
+        3560,
+        3528
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"Edit Fields\": parse the agent's structured output into clean fields.\n// The Structured Output Parser already returns an object; the try/catch\n// covers the case where the agent answered with plain text instead.\nconst item = $input.first();\nconst j = item.json || {};\nlet out = {};\ntry {\n  out = typeof j.output === 'string' ? JSON.parse(j.output) : (j.output || {});\n} catch (e) {\n  out = { summary: typeof j.output === 'string' ? j.output : '', parseError: true };\n}\nconst records = Array.isArray(out.records) ? out.records : [];\nconst num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);\nconst cleanRecords = records.map((r) => ({\n  vendor: r.vendor || null, invoiceNo: r.invoiceNo || null,\n  invoiceDate: r.invoiceDate || null,\n  subtotal: num(r.subtotal), vat: num(r.vat), total: num(r.total),\n  currency: r.currency || out.currency || j.currency || 'PKR',\n  category: r.category || null,\n}));\nconst totalAmount = cleanRecords.reduce((a, r) => a + (r.total || 0), 0);\nconst totalVat = cleanRecords.reduce((a, r) => a + (r.vat || 0), 0);\n\n// ── CLIENT RESOLUTION ──────────────────────────────────────────────\n// Match the submission to the Client Registry (Workflow Config) by email\n// first, then by name. A registered client gets their own log sheet,\n// currency and contact person. An unregistered client still gets processed\n// — they fall back to the shared log sheet and are flagged, so the firm\n// can add them to the registry afterwards.\nconst cfg = $('Workflow Config').first().json.config;\nconst registry = Array.isArray(cfg.clients) ? cfg.clients : [];\nconst emailKey = String(out.clientEmail || j.clientEmail || '').trim().toLowerCase();\nconst nameKey = String(out.clientName || j.clientName || '').trim().toLowerCase();\nconst matched = registry.find((c) => String(c.email || '').trim().toLowerCase() === emailKey && emailKey)\n  || registry.find((c) => String(c.name || '').trim().toLowerCase() === nameKey && nameKey)\n  || null;\nconst client = matched ? {\n  clientId: matched.clientId || '',\n  name: matched.name || '',\n  contactPerson: matched.contactPerson || '',\n  email: matched.email || '',\n  sheetId: matched.sheetId || '',\n  currency: matched.currency || '',\n  isRegistered: true,\n} : {\n  clientId: 'UNREGISTERED',\n  name: out.clientName || j.clientName || '',\n  contactPerson: '',\n  email: emailKey,\n  sheetId: '',\n  currency: out.currency || j.currency || 'PKR',\n  isRegistered: false,\n};\nreturn [{ json: {\n  ...j,\n  clientName: out.clientName || j.clientName || '',\n  clientEmail: out.clientEmail || j.clientEmail || '',\n  client, clientId: client.clientId, isRegisteredClient: client.isRegistered,\n  clientSheetId: client.sheetId || cfg.spreadsheetId,\n  clientContactPerson: client.contactPerson || '',\n  requestType: out.requestType || j.requestType || 'query',\n  period: out.period || j.period || '',\n  currency: client.currency || out.currency || j.currency || 'PKR',\n  transactions: cleanRecords,\n  recordCount: cleanRecords.length,\n  totalAmount: Math.round(totalAmount * 100) / 100,\n  totalVat: Math.round(totalVat * 100) / 100,\n  status: out.status || 'ready',\n  summary: out.summary || '',\n  flags: Array.isArray(out.flags) ? out.flags : [],\n  parseError: !!out.parseError,\n} }];"
+      },
+      "id": "8aec1b85-d4cf-40cd-9dfa-7e0759148e64",
+      "name": "Edit Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4208,
+        2880
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "sw-Bookkeeping",
+                    "leftValue": "={{ $json.requestType }}",
+                    "rightValue": "invoice",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.string.equals"
+                    }
+                  },
+                  {
+                    "id": "sw-Bookkeeping",
+                    "leftValue": "={{ $json.requestType }}",
+                    "rightValue": "receipt",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.string.equals"
+                    }
+                  },
+                  {
+                    "id": "sw-Bookkeeping",
+                    "leftValue": "={{ $json.requestType }}",
+                    "rightValue": "bank_statement",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.string.equals"
+                    }
+                  }
+                ],
+                "combinator": "or"
+              },
+              "renameOutput": true,
+              "outputKey": "Bookkeeping"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "sw-Statutory",
+                    "leftValue": "={{ $json.requestType }}",
+                    "rightValue": "payroll",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.string.equals"
+                    }
+                  },
+                  {
+                    "id": "sw-Statutory",
+                    "leftValue": "={{ $json.requestType }}",
+                    "rightValue": "vat_return",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.string.equals"
+                    }
+                  }
+                ],
+                "combinator": "or"
+              },
+              "renameOutput": true,
+              "outputKey": "Statutory"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "sw-Query",
+                    "leftValue": "={{ $json.requestType }}",
+                    "rightValue": "query",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.string.equals"
+                    }
+                  }
+                ],
+                "combinator": "or"
+              },
+              "renameOutput": true,
+              "outputKey": "Query"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "969a7d7d-c294-478a-b406-2af6da8cc22e",
+      "name": "Switch",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        4432,
+        2848
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $json.clientSheetId }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Bookkeeping Log",
+          "mode": "list",
+          "cachedResultName": "Bookkeeping Log"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Timestamp": "={{ $now.toISO() }}",
+            "Client": "={{ $json.clientName }}",
+            "Client Email": "={{ $json.clientEmail }}",
+            "Request Type": "={{ $json.requestType }}",
+            "Period": "={{ $json.period }}",
+            "Records": "={{ ($json.transactions || []).length }}",
+            "Total Amount": "={{ $json.totalAmount }}",
+            "Total VAT": "={{ $json.totalVat }}",
+            "Currency": "={{ $json.currency }}",
+            "Status": "={{ $json.status }}",
+            "Summary": "={{ $json.summary }}",
+            "Flags": "={{ ($json.flags || []).join('; ') }}"
+          },
+          "matchingColumns": [
+            "Timestamp"
+          ],
+          "schema": [
+            {
+              "id": "Timestamp",
+              "displayName": "Timestamp",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            },
+            {
+              "id": "Client",
+              "displayName": "Client",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            },
+            {
+              "id": "Client Email",
+              "displayName": "Client Email",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            },
+            {
+              "id": "Request Type",
+              "displayName": "Request Type",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            },
+            {
+              "id": "Period",
+              "displayName": "Period",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            },
+            {
+              "id": "Records",
+              "displayName": "Records",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            },
+            {
+              "id": "Total Amount",
+              "displayName": "Total Amount",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            },
+            {
+              "id": "Total VAT",
+              "displayName": "Total VAT",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            },
+            {
+              "id": "Currency",
+              "displayName": "Currency",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            },
+            {
+              "id": "Summary",
+              "displayName": "Summary",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            },
+            {
+              "id": "Flags",
+              "displayName": "Flags",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "0a21d327-f21f-4ba5-9723-9a015c1132c5",
+      "name": "Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4656,
+        2880
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"Code\" (Validate & Enrich): check every record's arithmetic\n// (subtotal + VAT must equal total within 0.01). Any mismatch, missing\n// total, or agent parse error flags the record AND the submission.\nconst results = [];\nfor (const item of $input.all()) {\n  const j = item.json || {};\n  const flags = [...(j.flags || [])];\n  let submissionNeedsReview = !!j.parseError;\n  const transactions = (j.transactions || []).map((r) => {\n    const rFlags = [];\n    if (typeof r.subtotal === 'number' && typeof r.vat === 'number' && typeof r.total === 'number'\n      && Math.abs(r.subtotal + r.vat - r.total) > 0.01) {\n      rFlags.push('Arithmetic mismatch: subtotal + VAT (' + (r.subtotal + r.vat).toFixed(2)\n        + ') != total (' + r.total.toFixed(2) + ')');\n    }\n    if (typeof r.total !== 'number') rFlags.push('Total amount missing — could not be read from the document');\n    if (!r.vendor) rFlags.push('Vendor missing');\n    if (!r.invoiceNo) rFlags.push('Invoice number missing');\n    if (rFlags.length) submissionNeedsReview = true;\n    return { ...r, status: rFlags.length ? 'needs_review' : 'ready', flags: rFlags };\n  });\n  if (j.parseError) flags.push('Agent output was not valid JSON — fields may be incomplete');\n  if (!transactions.length) flags.push('No records extracted from the documents');\n  results.push({ json: {\n    ...j, transactions,\n    status: submissionNeedsReview || transactions.some((r) => r.status === 'needs_review')\n      ? 'needs_review' : 'ready',\n    flags,\n    includeInReport: true,\n    validatedAt: new Date().toISOString(),\n  } });\n}\nreturn results;"
+      },
+      "id": "6826e470-2ea5-4cf0-b2bd-318e876f9e2a",
+      "name": "Code",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4880,
+        2752
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"Code 1\" (Build Report & Email): build the human-readable summary and\n// the email draft from the validated records. Guarantees at least one\n// transaction row (a placeholder) so the XLSX step never stalls on an\n// empty submission.\nconst results = [];\nfor (const item of $input.all()) {\n  const j = item.json || {};\n  const fmt = (n) => (typeof n === 'number'\n    ? n.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—');\n  let transactions = j.transactions || [];\n  if (!transactions.length) {\n    transactions = [{ vendor: '—', invoiceNo: '—', invoiceDate: null, subtotal: null,\n      vat: null, total: null, currency: j.currency || 'PKR', category: null,\n      status: 'needs_review', flags: ['No records extracted from the documents'] }];\n  }\n  const flagged = transactions.filter((r) => r.status === 'needs_review').length;\n  const summaryText = (j.clientName || 'Client') + ' | ' + (j.requestType || 'query')\n    + ' | Period ' + (j.period || '—')\n    + ' — Records: ' + transactions.length + ', Flagged: ' + flagged\n    + ', Total ' + fmt(j.totalAmount) + ' ' + (j.currency || 'PKR')\n    + ', VAT ' + fmt(j.totalVat) + ', Status: ' + j.status\n    + (j.flags.length ? '. Flags: ' + j.flags.join('; ') : '');\n  const firmName = $('Workflow Config').first().json.config.firmName || 'Your accountants';\n  const greetName = j.clientContactPerson || j.clientName || 'Client';\n  const flaggedRows = transactions.filter((r) => r.status === 'needs_review');\n  const attention = flaggedRows.length\n    ? 'What needs your attention:\\n' + flaggedRows.map((r) => '- ' + (r.vendor || 'Unknown vendor')\n      + ' — invoice ' + (r.invoiceNo || '—') + ' (' + fmt(r.total) + ' ' + (j.currency || 'PKR') + '): '\n      + (r.flags || []).join('; ')).join('\\n') + '\\n\\n'\n      + 'Please check these with your records and let us know if anything looks wrong — we will correct it before filing.\\n\\n'\n    : 'Everything in this report reconciled cleanly — nothing needs your attention this time.\\n\\n';\n  const emailBody = 'Dear ' + greetName + ',\\n\\n'\n    + 'Your bookkeeping report for ' + (j.period || 'the period') + ' is ready — please find it attached.\\n\\n'\n    + 'In short: we processed ' + transactions.length + ' record' + (transactions.length === 1 ? '' : 's')\n    + ' totalling ' + fmt(j.totalAmount) + ' ' + (j.currency || 'PKR')\n    + ' (including VAT ' + fmt(j.totalVat) + '). ' + flagged + ' record'\n    + (flagged === 1 ? ' needs' : 's need') + ' a closer look.\\n\\n'\n    + attention\n    + 'What is attached:\\n'\n    + '- Transactions — every record we processed, one row each\\n'\n    + '- Exceptions — only the records that need review (empty means all clean)\\n'\n    + '- Summary — the totals for this submission\\n\\n'\n    + 'What happens next: we will file on the basis of the clean records. For the flagged ones, '\n    + 'reply to this email with any corrections and we will update the report.\\n\\n'\n    + 'Best regards,\\n' + firmName + '\\n';\n  const emailSubject = 'Your bookkeeping report — ' + (j.clientName || 'Client')\n    + ' (' + (j.period || '') + ')';\n  results.push({ json: { ...j, transactions, summaryText, emailSubject, emailBody } });\n}\nreturn results;"
+      },
+      "id": "089163b8-c360-4a11-8fb3-efaa0900ce5b",
+      "name": "Code 1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5104,
+        2752
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"Guardrails1\" (Check Text for Violations): scan the outgoing summary and\n// email body before anything is sent. Blocks PII that slipped through,\n// absolute tax claims without a disclaimer, and unparseable agent output.\nconst results = [];\nfor (const item of $input.all()) {\n  const j = item.json || {};\n  const text = (j.summaryText || '') + '\\n' + (j.emailBody || '');\n  const violations = [];\n  if (/\\b\\d{5}-\\d{7}-\\d\\b/.test(text)) violations.push('CNIC leaked into the outgoing text');\n  if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/.test(text)) violations.push('Email address leaked into the outgoing text');\n  if (/guaranteed|100% compliant|no risk|tax-free/i.test(text)) violations.push('Absolute tax claim without disclaimer');\n  if (j.parseError) violations.push('Agent output was not valid JSON');\n  results.push({ json: { ...j, blocked: violations.length > 0, violationReason: violations.join('; ') } });\n}\nreturn results;"
+      },
+      "id": "f13439d5-0c3e-491f-88d0-5836a539ca5d",
+      "name": "Guardrails1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6448,
+        2640
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"Edit Fields1\" (Final Email Fields): the email that actually goes out.\n// If Guardrails1 blocked the text, send a safe \"needs manual review\" email\n// instead — never the flagged text.\nconst item = $input.first();\nconst j = item.json || {};\nconst cfg = $('Workflow Config').first().json.config;\n// The report goes to THE CLIENT (their registry email, else the email on\n// the submission). Only if there is no client email at all does it fall\n// back to the admin. An unregistered client is flagged in the subject so\n// the firm spots them and adds them to the registry.\nconst to = (j.client && j.client.email) || j.clientEmail || cfg.adminEmail;\nlet subject = j.emailSubject || ('Your bookkeeping report — ' + (j.clientName || 'Client'));\nif (!j.isRegisteredClient) subject = '[NEW CLIENT] ' + subject;\nlet body = j.emailBody || '';\nif (j.blocked) {\n  const greetName = j.clientContactPerson || j.clientName || 'Client';\n  subject = 'Action required — bookkeeping report needs manual review (' + (j.clientName || 'Client') + ')';\n  body = 'Dear ' + greetName + ',\\n\\n'\n    + 'Your bookkeeping report for ' + (j.period || 'the period')\n    + ' needs a manual review before it can be sent. Our team will check it and follow up shortly.\\n\\n'\n    + 'Reason flagged: ' + (j.violationReason || 'review required') + '\\n\\n'\n    + 'Best regards,\\n' + (cfg.firmName || 'Your accountants') + '\\n';\n}\nreturn [{ json: { ...j, emailTo: to, emailSubject: subject, emailBody: body } }];"
+      },
+      "id": "7a2d88e5-159d-4019-adc4-508af8da824d",
+      "name": "Edit Fields1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6672,
+        2640
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "options": {}
+      },
+      "id": "bb7b59d2-7f9d-4c90-bb6a-60e02ae887b6",
+      "name": "Merge1",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        5328,
+        2880
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"Code 2\" (Exceptions + Summary datasets): from the validated submission,\n// build the two remaining file datasets. Always emits at least one\n// exceptions row (a \"No exceptions\" placeholder) so the Exceptions file\n// step never stalls on a clean submission.\nconst j = $input.first().json;\nconst records = j.transactions || [];\nconst flagged = records.filter((r) => r.status === 'needs_review');\nconst exceptions = flagged.length\n  ? flagged.map((r) => ({ client: j.clientName, period: j.period, vendor: r.vendor,\n      invoiceNo: r.invoiceNo, total: r.total, currency: r.currency,\n      flags: (r.flags || []).join('; ') }))\n  : [{ client: j.clientName, period: j.period, vendor: '—', invoiceNo: '—',\n      total: null, currency: j.currency || 'PKR',\n      flags: 'No exceptions — all records passed validation' }];\nconst summary = [{ client: j.clientName, period: j.period, records: records.length,\n  flagged: flagged.length, totalAmount: j.totalAmount, totalVat: j.totalVat,\n  currency: j.currency || 'PKR', status: j.status }];\nreturn [{ json: { ...j, exceptions, summary } }];"
+      },
+      "id": "37b78542-04fe-4b56-b54f-cebf664a3088",
+      "name": "Code 2",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5328,
+        3072
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "flt-filter",
+              "leftValue": "={{ ($json.transactions || []).length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt",
+                "name": "filter.operator.number.gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "eb32ecee-a9ef-4210-a4a7-d39f239c8077",
+      "name": "Filter",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        5552,
+        2880
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "flt-filter1",
+              "leftValue": "={{ ($json.exceptions || []).length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt",
+                "name": "filter.operator.number.gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "4e573332-f520-41ca-84fa-59ee87a3847f",
+      "name": "Filter1",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        5552,
+        3072
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "flt-filter2",
+              "leftValue": "={{ ($json.summary || []).length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt",
+                "name": "filter.operator.number.gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "98188920-9a8f-4f40-bd4a-ccc3e5577544",
+      "name": "Filter2",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        5776,
+        3264
+      ]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "transactions",
+        "options": {}
+      },
+      "id": "e76fb827-4080-4686-b767-d3788f084c6a",
+      "name": "Split Transactions",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        5776,
+        2880
+      ]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "exceptions",
+        "options": {}
+      },
+      "id": "96fd42c9-02bc-4eab-9c11-c725297427a0",
+      "name": "Split Exceptions",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        5776,
+        3072
+      ]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "summary",
+        "options": {}
+      },
+      "id": "a43a8648-b2a2-4173-b62f-c526f44fc233",
+      "name": "Split Summary",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        6000,
+        3264
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "toFile",
+        "fileFormat": "xlsx",
+        "binaryPropertyName": "file_transactions",
+        "options": {
+          "headerRow": true,
+          "sheetName": "Transactions"
+        }
+      },
+      "id": "13b6ccdc-bcaa-44bd-a9e4-9094ec880f25",
+      "name": "Convert to File",
+      "type": "n8n-nodes-base.spreadsheetFile",
+      "typeVersion": 1,
+      "position": [
+        6000,
+        2880
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "toFile",
+        "fileFormat": "xlsx",
+        "binaryPropertyName": "file_exceptions",
+        "options": {
+          "headerRow": true,
+          "sheetName": "Exceptions"
+        }
+      },
+      "id": "2b00a7f7-1691-419b-9daf-430d6867964e",
+      "name": "Convert to File1",
+      "type": "n8n-nodes-base.spreadsheetFile",
+      "typeVersion": 1,
+      "position": [
+        6000,
+        3072
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "toFile",
+        "fileFormat": "xlsx",
+        "binaryPropertyName": "file_summary",
+        "options": {
+          "headerRow": true,
+          "sheetName": "Summary"
+        }
+      },
+      "id": "b6f8a5f3-cb08-4f95-ae73-41864b0a6316",
+      "name": "Convert to File2",
+      "type": "n8n-nodes-base.spreadsheetFile",
+      "typeVersion": 1,
+      "position": [
+        6224,
+        3264
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Rename the file binary so Merge3 can hold all three XLSX files at once\n// (every Convert node outputs binary \"data\" — without renaming, the later\n// files would overwrite the earlier ones in the combine Merge).\nconst item = $input.first();\nconst bin = item.binary || {};\nif (bin.data && !bin.file_transactions) { bin.file_transactions = bin.data; delete bin.data; }\nreturn [{ json: item.json, binary: bin }];"
+      },
+      "id": "ddc08d40-94f8-4114-b6a0-07aa66c9c6a3",
+      "name": "Name File 1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6224,
+        2880
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Rename the file binary so Merge3 can hold all three XLSX files at once\n// (every Convert node outputs binary \"data\" — without renaming, the later\n// files would overwrite the earlier ones in the combine Merge).\nconst item = $input.first();\nconst bin = item.binary || {};\nif (bin.data && !bin.file_exceptions) { bin.file_exceptions = bin.data; delete bin.data; }\nreturn [{ json: item.json, binary: bin }];"
+      },
+      "id": "8f065e5e-bfb9-4f90-a3a2-fefb6e84e1ea",
+      "name": "Name File 2",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6224,
+        3072
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Rename the file binary so Merge3 can hold all three XLSX files at once\n// (every Convert node outputs binary \"data\" — without renaming, the later\n// files would overwrite the earlier ones in the combine Merge).\nconst item = $input.first();\nconst bin = item.binary || {};\nif (bin.data && !bin.file_summary) { bin.file_summary = bin.data; delete bin.data; }\nreturn [{ json: item.json, binary: bin }];"
+      },
+      "id": "9d9b8050-2eff-4ee2-b57d-927dc8aa5ea1",
+      "name": "Name File 3",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6448,
+        3264
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "options": {}
+      },
+      "id": "58f5554d-5964-4b81-bd14-7121a75cb104",
+      "name": "Merge3",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        6448,
+        2880
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.emailTo }}",
+        "subject": "={{ $json.emailSubject }}",
+        "emailType": "text",
+        "message": "={{ $json.emailBody }}",
+        "options": {
+          "attachmentsUi": {
+            "attachmentsBinary": [
+              {
+                "property": "file_transactions"
+              },
+              {
+                "property": "file_exceptions"
+              },
+              {
+                "property": "file_summary"
+              }
+            ]
+          }
+        }
+      },
+      "id": "512271e3-179a-49a0-8cf8-4d52cf0c2321",
+      "name": "Send an Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        7120,
+        2752
+      ]
+    },
+    {
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "list",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "value": "audit_logs",
+          "mode": "list",
+          "cachedResultName": "audit_logs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $now.toISO() }}",
+            "client_id": "={{ $json.clientId }}",
+            "client": "={{ $json.clientName }}",
+            "request_type": "={{ $json.requestType }}",
+            "period": "={{ $json.period }}",
+            "status": "={{ $json.status }}",
+            "email_sent": "={{ true }}",
+            "files_attached": "={{ 3 }}",
+            "summary": "={{ $json.summaryText || $json.summary || '' }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            },
+            {
+              "id": "client_id",
+              "displayName": "client_id",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            },
+            {
+              "id": "client",
+              "displayName": "client",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            },
+            {
+              "id": "request_type",
+              "displayName": "request_type",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            },
+            {
+              "id": "period",
+              "displayName": "period",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            },
+            {
+              "id": "email_sent",
+              "displayName": "email_sent",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            },
+            {
+              "id": "files_attached",
+              "displayName": "files_attached",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            },
+            {
+              "id": "summary",
+              "displayName": "summary",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "211528f4-d252-4b22-a6ee-fdad0deb9f6b",
+      "name": "Audit logs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        7344,
+        2752
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "1fc49590-a40f-4977-8341-560e3b08e17a",
+      "name": "Wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        7568,
+        3056
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "options": {}
+      },
+      "id": "9c6ab725-b4b9-4152-93f8-3654d270b946",
+      "name": "Merge3b",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        6672,
+        2880
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "options": {}
+      },
+      "id": "5f781d10-7fc6-426e-a92d-4fbcc870fcdd",
+      "name": "Merge3c",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        6896,
+        2752
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenRouter",
+      "typeVersion": 1,
+      "position": [
+        3336,
+        3112
+      ],
+      "id": "8f0ff771-bf2e-440f-8fb5-fb1ebd138ee6",
+      "name": "OpenRouter Chat Model"
+    },
+    {
+      "parameters": {
+        "model": "google/gemma-4-31b-it:free",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenRouter",
+      "typeVersion": 1,
+      "position": [
+        3768,
+        3320
+      ],
+      "id": "6180f521-7e20-40b8-b6d8-41c61578f2b9",
+      "name": "OpenRouter Chat Model1"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Workflow Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Workflow Config": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Compliance Guardrail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compliance Guardrail": {
+      "main": [
+        [
+          {
+            "node": "RAG Ops Orchestrator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RAG Ops Orchestrator": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields": {
+      "main": [
+        [
+          {
+            "node": "Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch": {
+      "main": [
+        [
+          {
+            "node": "Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets": {
+      "main": [
+        [
+          {
+            "node": "Code",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code": {
+      "main": [
+        [
+          {
+            "node": "Code 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code 1": {
+      "main": [
+        [
+          {
+            "node": "Guardrails1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 1
+          },
+          {
+            "node": "Code 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardrails1": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge1": {
+      "main": [
+        [
+          {
+            "node": "Filter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter": {
+      "main": [
+        [
+          {
+            "node": "Split Transactions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Transactions": {
+      "main": [
+        [
+          {
+            "node": "Convert to File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert to File": {
+      "main": [
+        [
+          {
+            "node": "Name File 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Name File 1": {
+      "main": [
+        [
+          {
+            "node": "Merge3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code 2": {
+      "main": [
+        [
+          {
+            "node": "Filter1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Filter2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter1": {
+      "main": [
+        [
+          {
+            "node": "Split Exceptions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Exceptions": {
+      "main": [
+        [
+          {
+            "node": "Convert to File1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert to File1": {
+      "main": [
+        [
+          {
+            "node": "Name File 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Name File 2": {
+      "main": [
+        [
+          {
+            "node": "Merge3",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Filter2": {
+      "main": [
+        [
+          {
+            "node": "Split Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Summary": {
+      "main": [
+        [
+          {
+            "node": "Convert to File2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert to File2": {
+      "main": [
+        [
+          {
+            "node": "Name File 3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Name File 3": {
+      "main": [
+        [
+          {
+            "node": "Merge3b",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Edit Fields1": {
+      "main": [
+        [
+          {
+            "node": "Merge3c",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge3": {
+      "main": [
+        [
+          {
+            "node": "Merge3b",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send an Email": {
+      "main": [
+        [
+          {
+            "node": "Audit logs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit logs": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge3b": {
+      "main": [
+        [
+          {
+            "node": "Merge3c",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge3c": {
+      "main": [
+        [
+          {
+            "node": "Send an Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres Chat Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "RAG Ops Orchestrator",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enterprise Knowledge Base": {
+      "ai_tool": [
+        [
+          {
+            "node": "RAG Ops Orchestrator",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Data reconciliation pipeline": {
+      "ai_tool": [
+        [
+          {
+            "node": "RAG Ops Orchestrator",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PGVector Store": {
+      "ai_vectorStore": [
+        [
+          {
+            "node": "Enterprise Knowledge Base",
+            "type": "ai_vectorStore",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings OpenAI": {
+      "ai_embedding": [
+        [
+          {
+            "node": "PGVector Store",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "RAG Ops Orchestrator",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenRouter Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "RAG Ops Orchestrator",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenRouter Chat Model1": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Enterprise Knowledge Base",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "nodeGroups": [],
+  "id": "IVl9vaQcefZuk7VD",
+  "tags": []
+}

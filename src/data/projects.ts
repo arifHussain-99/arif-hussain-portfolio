@@ -10,7 +10,7 @@
  * Optional fields (render only when present):
  *   group ("projects" | "workflows"), featured, problem,
  *   solution, architecture, workflow, aiComponents, automationComponents,
- *   challenges, outcomes, lessons, githubUrl, liveUrl
+ *   challenges, outcomes, lessons, githubUrl, liveUrl, workflowFile
  *
  * The work index filters by `group`; every case-study page, sitemap entry,
  * and prev/next pager updates automatically.
@@ -961,6 +961,458 @@ export const projects: Project[] = [
       "A dual interface (Streamlit + CLI) keeps the same pipeline testable end-to-end without a browser.",
     ],
     githubUrl: "https://github.com/arifhussain-dev/EchoBrief",
+  },
+  {
+    title: "FB Marketplace Automation",
+    slug: "fb-marketplace-automation",
+    shortDescription:
+      "Facebook Marketplace sales assistant on n8n — an AI agent answers buyer messages from live dealership inventory in Google Sheets, qualifies leads, and emails the dealer a summary of every hot lead.",
+    category: "Conversational Sales · n8n",
+    group: "workflows",
+    featured: false,
+    status: "In Development",
+    technologies: [
+      "n8n",
+      "Meta Messenger Webhooks",
+      "Graph API",
+      "OpenRouter",
+      "Google Sheets",
+      "Gmail",
+    ],
+    problem:
+      "Car dealers get a flood of Facebook Marketplace messages asking about price, availability, and test drives. Replies are slow, the same questions repeat, and promising buyers go cold before anyone follows up.",
+    solution:
+      "A webhook-driven sales assistant. Meta's verification handshake is answered inside the workflow, and buyer messages are filtered so the page's own replies never trigger a loop. An AI agent with a structured output parser answers only from the live inventory sheet, asks one qualifying question at a time (budget, timeline, test drive), and returns a JSON object with the reply, intent, and buyer details. When a buyer's intent is buy or test drive, the workflow pulls the conversation history, has an LLM summarise it into a lead brief, and emails the dealer.",
+    architecture: {
+      label: "FB Marketplace Automation",
+      kind: "core",
+      children: [
+        { label: "Messenger webhook", kind: "io", note: "Verify handshake · buyer-message filter" },
+        {
+          label: "Sales agent",
+          kind: "agent",
+          note: "Structured JSON reply · one question at a time",
+          children: [
+            { label: "Inventory lookup", kind: "tool", note: "Google Sheets — answers only from stock" },
+            { label: "Short-term memory", kind: "data", note: "Last 10 turns per buyer" },
+          ],
+        },
+        {
+          label: "Hot-lead gate",
+          kind: "guard",
+          note: "Buy or test-drive intent only",
+        },
+        {
+          label: "Lead summary",
+          kind: "action",
+          note: "Conversation fetch → LLM brief → email to dealer",
+        },
+      ],
+    },
+    workflow: [
+      { step: "Verify", detail: "The webhook completes Meta's subscription handshake and ignores events that aren't text messages from a buyer." },
+      { step: "Answer", detail: "The sales agent replies from the inventory sheet only — it never invents a price, spec, or availability." },
+      { step: "Qualify", detail: "It asks one question at a time about budget, timeline, or a test drive, and copies the buyer ID exactly into its output." },
+      { step: "Reply", detail: "The reply is sent back through the Graph API as a Messenger message." },
+      { step: "Escalate", detail: "Buy or test-drive intent triggers the hot-lead branch: the conversation is fetched and summarised." },
+      { step: "Notify", detail: "The dealer receives an email brief with buyer, car of interest, budget, timeline, and recommended next step." },
+    ],
+    aiComponents: [
+      { label: "Grounded sales replies", detail: "The agent is constrained to inventory data, so it declines to quote cars that aren't in stock rather than guessing." },
+      { label: "Structured intent output", detail: "A schema-validated JSON object carries reply, intent (buy, test_drive, question, not_interested), and lead fields." },
+      { label: "Conversation summarisation", detail: "A separate LLM chain turns raw message history into a short, dealer-readable lead brief." },
+    ],
+    automationComponents: [
+      { label: "Self-verifying webhook", detail: "Verification and inbound filtering happen in one flow, so the bot never answers its own messages." },
+      { label: "Sheets as live inventory", detail: "Dealers update stock in a spreadsheet they already use; the bot reads it on every conversation." },
+      { label: "Lead routing", detail: "Only qualified intents reach the dealer's inbox, cutting noise from casual enquiries." },
+    ],
+    challenges: [
+      {
+        challenge: "A bot replying to Marketplace messages can quote stock that has already sold.",
+        resolution: "The agent queries the inventory sheet as a tool on every car-related message and is instructed to say so when a car isn't listed.",
+      },
+      {
+        challenge: "Page-sent replies would re-enter the webhook and create reply loops.",
+        resolution: "The filter gate compares the sender against the page ID and drops anything the page itself sent.",
+      },
+      {
+        challenge: "A dealer scanning raw chat logs can't tell which leads are worth a call.",
+        resolution: "Intent classification gates the email, and the summary chain condenses each hot lead into a fixed set of fields.",
+      },
+    ],
+    outcomes: [
+      "Buyers get an answer from the inventory sheet at any hour, with one qualifying question per reply.",
+      "The dealer is emailed only when a buyer signals buy or test-drive intent, with the conversation already summarised.",
+    ],
+    lessons: [
+      "Give an AI sales agent a source of truth it must call; without one, it will confidently quote stock that doesn't exist.",
+      "Gate notifications on intent, not on message volume, so the human only sees the leads that matter.",
+    ],
+    workflowFile: "/workflows/fb-marketplace-automation.json",
+  },
+  {
+    title: "Bookkeeping Ops",
+    slug: "bookkeeping-ops",
+    shortDescription:
+      "Bookkeeping operations pipeline for an accountancy firm — clients email in invoices, receipts, and statements, an AI orchestrator with a RAG knowledge base extracts and reconciles every record, and each client gets a three-file Excel report.",
+    category: "Finance Operations · RAG · n8n",
+    group: "workflows",
+    featured: false,
+    status: "In Development",
+    technologies: [
+      "n8n",
+      "OpenRouter",
+      "PostgreSQL",
+      "pgvector",
+      "OpenAI Embeddings",
+      "Google Sheets",
+      "Gmail",
+    ],
+    problem:
+      "Accounting firms re-key invoice data for every client, check arithmetic by hand, and assemble the same report pack each cycle. Client data is sensitive, and tax answers must come from the firm's own rules, not from a general-purpose model.",
+    solution:
+      "A webhook-triggered, batch-processing workflow. Before anything reaches the AI, a compliance guardrail redacts emails, phone numbers, national IDs, IBANs, and account numbers. A RAG orchestrator then extracts every readable record and searches a pgvector knowledge base of chart-of-accounts and SOPs before categorising anything. A deterministic validator recomputes subtotal + VAT against total, and a reconciliation tool flags mismatches. Each client is matched against a registry, and results land in their own log sheet. Finally, the workflow builds three XLSX files (transactions, exceptions, summary), runs an output guardrail that blocks leaked PII and absolute tax claims, and emails the client.",
+    architecture: {
+      label: "Bookkeeping Ops",
+      kind: "core",
+      children: [
+        { label: "Intake webhook", kind: "io", note: "Batch of client submissions" },
+        {
+          label: "Compliance guardrail",
+          kind: "guard",
+          note: "Redacts PII before any model call",
+        },
+        {
+          label: "RAG orchestrator",
+          kind: "agent",
+          note: "Extracts records · must consult knowledge base",
+          children: [
+            { label: "Knowledge base", kind: "data", note: "pgvector · chart of accounts, tax rules, SOPs" },
+            { label: "Reconciliation tool", kind: "tool", note: "Line items vs invoice total" },
+          ],
+        },
+        {
+          label: "Validation + registry",
+          kind: "guard",
+          note: "Arithmetic checks · client matching · flagged records",
+        },
+        {
+          label: "Report + delivery",
+          kind: "action",
+          note: "Three XLSX files · output guardrail · client email · audit log",
+        },
+      ],
+    },
+    workflow: [
+      { step: "Intake", detail: "A batch of client submissions arrives by webhook and is processed one item at a time." },
+      { step: "Redact", detail: "Emails, phone numbers, CNICs, IBANs, account numbers, and NTNs are replaced with placeholders before the model sees them." },
+      { step: "Extract", detail: "The orchestrator pulls vendor, invoice number, date, subtotal, VAT, and total, using null wherever a value can't be read." },
+      { step: "Reference", detail: "Categorisation and tax treatment are looked up in the firm's own knowledge base, never answered from general knowledge." },
+      { step: "Validate", detail: "Subtotal + VAT is checked against total to the cent; missing fields and mismatches are flagged and set the record to needs_review." },
+      { step: "Report", detail: "Transactions, exceptions, and summary are built as XLSX files, checked by an output guardrail, and emailed to the client with an audit row logged." },
+    ],
+    aiComponents: [
+      { label: "RAG over firm rules", detail: "pgvector holds the chart of accounts, tax rules, and SOPs; the agent must search it before categorising." },
+      { label: "Pre-model redaction", detail: "Sensitive identifiers are stripped before any text reaches an external model." },
+      { label: "Schema-constrained extraction", detail: "Structured output enforces record fields and ISO dates, with a parse-error fallback that routes to review." },
+    ],
+    automationComponents: [
+      { label: "Deterministic arithmetic checks", detail: "Totals are recomputed in code, not by the model, so reconciliation doesn't depend on LLM arithmetic." },
+      { label: "Client registry routing", detail: "Submissions match a client by email, then name, and use that client's own sheet, currency, and contact." },
+      { label: "Output guardrail", detail: "Outgoing summaries and emails are scanned for leaked PII and unhedged tax claims; blocked messages are replaced with a manual-review notice." },
+      { label: "Audit trail", detail: "Every processed submission writes a row to an audit table with status, client, and summary." },
+    ],
+    challenges: [
+      {
+        challenge: "Sending client financial data to an external model exposes personal and account identifiers.",
+        resolution: "A regex-based guardrail redacts identifiers before the agent sees them, and the output scanner checks again before anything is emailed.",
+      },
+      {
+        challenge: "Models get tax treatment wrong when they rely on general knowledge.",
+        resolution: "The orchestrator is instructed to query the firm's knowledge base before any categorisation or tax answer.",
+      },
+      {
+        challenge: "Unregistered clients would otherwise be processed with no owner or currency.",
+        resolution: "They still run, but are sent to the shared log, and their email subject is tagged [NEW CLIENT] so the firm can register them.",
+      },
+    ],
+    outcomes: [
+      "Each submission produces a consistent three-file report, with exceptions separated from clean records.",
+      "Arithmetic and missing-field problems are caught before a client sees the report.",
+    ],
+    lessons: [
+      "Keep the arithmetic in code; let the model extract and explain, not calculate.",
+      "A compliance guardrail belongs on both sides of the model: before the prompt and before the outgoing email.",
+    ],
+    workflowFile: "/workflows/bookkeeping-ops.json",
+  },
+  {
+    title: "Assessments Automation",
+    slug: "assessments-automation",
+    shortDescription:
+      "Gmail-triggered assessment intake — PDF psychometric reports are pulled from Drive links, parsed by an AI extractor, validated, and written into per-client candidate sheets, with an admin alert whenever a report needs a human.",
+    category: "Document Extraction · Recruitment Ops · n8n",
+    group: "workflows",
+    featured: false,
+    status: "In Development",
+    technologies: [
+      "n8n",
+      "Gmail API",
+      "Google Drive API",
+      "Google Sheets API",
+      "OpenRouter",
+      "GPT-4o mini",
+    ],
+    problem:
+      "Consultants receive candidate assessment reports as PDFs by email and copy dozens of scores by hand into tracking sheets — slow, and easy to mistype across the many fields in each report.",
+    solution:
+      "A polling Gmail trigger watches for assessment emails. A Drive share link or direct PDF URL is extracted from the body, the file is downloaded and re-uploaded to Drive, and its text is pulled out. An information extractor reads the DISC profile, value scores, dimensional balance, and categories. A deterministic code node then parses the 'Core Attribute List' with a regex, computes stage averages, stress, strongest and weakest attributes, and the coaching priority, and maps everything onto the matching row of the client's applicants template. Each client has its own route, and every run ends with either a success summary or an extraction-failure alert.",
+    architecture: {
+      label: "Assessments Automation",
+      kind: "core",
+      children: [
+        { label: "Gmail trigger", kind: "io", note: "Polls every minute · parses link from body" },
+        {
+          label: "Client switch",
+          kind: "guard",
+          note: "Routes to the matching client lane · unknown mail defaults to a flagged lane",
+        },
+        {
+          label: "PDF pipeline",
+          kind: "action",
+          note: "Download → Drive copy → text extraction",
+        },
+        {
+          label: "AI extractor",
+          kind: "agent",
+          note: "DISC · values · balance · categories",
+        },
+        {
+          label: "Deterministic scoring",
+          kind: "tool",
+          note: "Regex attribute parse · stage means · stress · coach-first",
+        },
+        {
+          label: "Sheets writer",
+          kind: "data",
+          note: "Transposed template · formulas never overwritten · raw row append",
+        },
+      ],
+    },
+    workflow: [
+      { step: "Detect", detail: "A Gmail trigger picks up each assessment email and extracts the report's Drive link or PDF URL from it." },
+      { step: "Fetch", detail: "The PDF is downloaded and saved to Drive with a dated, client-tagged filename, then its text is extracted." },
+      { step: "Extract", detail: "An information extractor reads only the values printed in the report, with null for anything unclear." },
+      { step: "Score", detail: "Attribute scores are parsed in code and averaged into six sales-stage scores, with stress, strongest and weakest attributes, and a coaching priority computed deterministically." },
+      { step: "Write", detail: "Values are written into the next free applicant column of the client's sheet; formula rows are never touched." },
+      { step: "Confirm", detail: "A success summary is emailed to the admin, or an extraction-failure alert is sent with nothing written to the sheet." },
+    ],
+    aiComponents: [
+      { label: "Field-level extraction", detail: "The extractor is told to return null rather than guess, and each value is traced back to a labelled section of the report." },
+      { label: "AI for reading, code for maths", detail: "Averages, stress, and rankings are computed deterministically, so the sheet's numbers are reproducible." },
+    ],
+    automationComponents: [
+      { label: "Per-client routing", detail: "Each client has its own sheet and Drive folder, selected by a switch on the sender and subject." },
+      { label: "Template-aware writes", detail: "The mapper matches labels in the sheet itself, skips formula rows, and warns about any value it could not read." },
+      { label: "Failure-safe", detail: "Failed extractions are reported to the admin and never partially written to the sheet." },
+    ],
+    challenges: [
+      {
+        challenge: "Report layouts put values in graph order, not sorted order, so an AI reading by size would mismatch the seven value dimensions.",
+        resolution: "The extraction prompt instructs position-based assignment, and the sheet is filled by label rather than by position.",
+      },
+      {
+        challenge: "A sheet with live formulas gets corrupted if an automation writes over calculated cells.",
+        resolution: "Formula rows are excluded from every write, and the mapper only writes labelled input cells.",
+      },
+      {
+        challenge: "A mis-routed email could silently land in the wrong client's sheet.",
+        resolution: "Unrecognised senders are routed to a default lane and flagged in the success summary for manual checking.",
+      },
+    ],
+    outcomes: [
+      "A report arriving by email is in the client's applicant sheet without manual copying.",
+      "Scoring is consistent across reports because the arithmetic is deterministic code.",
+    ],
+    lessons: [
+      "Validate AI extraction before writing anywhere; a failed extraction should alert a person, not poison a spreadsheet.",
+      "When a template has formulas, the automation should write inputs only and leave the calculations to the sheet.",
+    ],
+    workflowFile: "/workflows/assessments-automation.json",
+  },
+  {
+    title: "Invoice Processing Automation",
+    slug: "invoice-processing-automation",
+    shortDescription:
+      "Gmail-labelled invoices are OCR'd with LlamaParse, checked by a keyword-scoring classifier, and an AI extractor pulls invoice number, due date, and total into a Google Sheets ledger.",
+    category: "Document Intelligence · n8n",
+    group: "workflows",
+    featured: false,
+    status: "In Development",
+    technologies: [
+      "n8n",
+      "Gmail API",
+      "LlamaParse",
+      "OpenAI GPT-5.2",
+      "Structured Output Parsing",
+      "Google Sheets API",
+    ],
+    problem:
+      "Invoices reach the inbox as PDF attachments in every layout, and someone retypes the invoice number, due date, and total into a ledger for each one.",
+    solution:
+      "A label-triggered Gmail flow. Each attachment is sent to LlamaParse, the job is polled until markdown is ready, and a code classifier scores the text for invoice signals (keywords, invoice-number patterns, currency amounts, and an explicit 'invoice' override). Documents that pass are sent to an AI agent with a structured output parser, which extracts invoice number, due date normalised to DD/MM/YYYY, and total as a number. Each record is appended to a sheet with the sender, and the source email is relabelled so it is never processed twice.",
+    architecture: {
+      label: "Invoice Processing",
+      kind: "core",
+      children: [
+        { label: "Gmail trigger", kind: "io", note: "Label-filtered · unread attachments" },
+        {
+          label: "LlamaParse job",
+          kind: "tool",
+          note: "Upload → wait → markdown result",
+        },
+        {
+          label: "Invoice classifier",
+          kind: "guard",
+          note: "Keyword + pattern score · non-invoices are skipped",
+        },
+        {
+          label: "Field extractor",
+          kind: "agent",
+          note: "Structured output · invoice no · due date · total",
+          children: [{ label: "Output parser", kind: "guard" }],
+        },
+        {
+          label: "Ledger",
+          kind: "data",
+          note: "Google Sheets append · label moved to processed",
+        },
+      ],
+    },
+    workflow: [
+      { step: "Trigger", detail: "A Gmail trigger takes each unread labelled email and loops over its attachments." },
+      { step: "Parse", detail: "Each attachment is uploaded to LlamaParse and polled until the markdown result is ready." },
+      { step: "Classify", detail: "A code node scores the text for invoice signals; anything that isn't an invoice is skipped." },
+      { step: "Extract", detail: "The agent returns invoice number, due date (normalised to DD/MM/YYYY), and total as a number, with 'Not found' fallbacks." },
+      { step: "Record", detail: "A row is appended to the ledger with the sender's address." },
+      { step: "Close", detail: "The source email is relabelled, so the next run skips it." },
+    ],
+    aiComponents: [
+      { label: "OCR before reasoning", detail: "LlamaParse turns scans and PDFs into text, so the LLM never works from pixels." },
+      { label: "Typed extraction", detail: "A structured parser enforces the invoice schema and normalises dates and amounts." },
+      { label: "Rule-based gate", detail: "A transparent keyword scorer decides what counts as an invoice before any model is called." },
+    ],
+    automationComponents: [
+      { label: "Label-as-queue", detail: "A Gmail label drives intake, and a second label marks processed mail — no duplicates." },
+      { label: "Attachment fan-out", detail: "Every attachment on a message is processed independently." },
+    ],
+    challenges: [
+      {
+        challenge: "OCR jobs are asynchronous, so reading results too early returns nothing.",
+        resolution: "A wait-and-poll step runs before the markdown is requested.",
+      },
+      {
+        challenge: "'Invoice' and 'Due date' or 'Order number' labels are easily confused in OCR output.",
+        resolution: "The extraction prompt spells out label disambiguation, and a missing due date is recorded as null rather than guessed.",
+      },
+    ],
+    outcomes: [
+      "Invoices labelled in Gmail are in the ledger without manual typing.",
+      "Each message is processed once, because its label changes as soon as it's handled.",
+    ],
+    lessons: [
+      "A cheap deterministic classifier in front of an LLM keeps stray attachments out of the ledger.",
+      "Label-driven workflows are easy for non-technical staff to operate and debug.",
+    ],
+    workflowFile: "/workflows/invoice-processing-automation.json",
+  },
+  {
+    title: "Auto Post",
+    slug: "auto-post",
+    shortDescription:
+      "Daily social publishing pipeline on n8n — pulls the next pending video from a Google Sheet, uploads it to Blotato, and publishes it to up to seven social platforms in parallel, then marks the row DONE or ERROR.",
+    category: "Social Automation · n8n",
+    group: "workflows",
+    featured: false,
+    status: "In Development",
+    technologies: [
+      "n8n",
+      "Blotato API",
+      "Google Sheets API",
+      "Instagram",
+      "YouTube",
+      "TikTok",
+      "Facebook",
+      "Threads",
+      "X",
+      "LinkedIn",
+    ],
+    problem:
+      "Posting the same video to several platforms means re-uploading it, rewriting captions and titles for each network, and tracking what has gone out — a repetitive daily chore that is easy to forget or get wrong.",
+    solution:
+      "A scheduled n8n workflow that reads the content calendar in Google Sheets and selects the next row marked PENDING. Its video is uploaded once to Blotato, which returns a media URL, and that URL is reused across platform-specific publish calls: Instagram, YouTube (unlisted), TikTok, Facebook, Threads, X, and LinkedIn, all in parallel. Each platform's response is merged back together, and the sheet row is set to DONE only when every enabled platform succeeds; otherwise it is set to ERROR for review.",
+    architecture: {
+      label: "Auto Post",
+      kind: "core",
+      children: [
+        { label: "Daily schedule", kind: "io", note: "Evening trigger" },
+        {
+          label: "Content calendar",
+          kind: "data",
+          note: "Google Sheets · next PENDING row",
+        },
+        {
+          label: "Media upload",
+          kind: "tool",
+          note: "Video → Blotato media URL (once)",
+        },
+        {
+          label: "Platform fan-out",
+          kind: "action",
+          note: "Instagram · YouTube · TikTok · Facebook · Threads · X · LinkedIn",
+        },
+        {
+          label: "Status guard",
+          kind: "guard",
+          note: "All succeeded → DONE · otherwise → ERROR",
+        },
+      ],
+    },
+    workflow: [
+      { step: "Schedule", detail: "A daily evening trigger starts the run." },
+      { step: "Select", detail: "The workflow reads the sheet and picks the next row with status PENDING, along with its caption and title." },
+      { step: "Upload", detail: "The video is uploaded to Blotato once, and the returned media URL is shared across all platforms." },
+      { step: "Publish", detail: "Platform-specific requests fire in parallel, each with its own account ID, caption, and target settings." },
+      { step: "Merge", detail: "Responses are merged back, and a check confirms every enabled platform returned a post ID." },
+      { step: "Record", detail: "The row is marked DONE on full success or ERROR otherwise, so failures are visible in the sheet." },
+    ],
+    aiComponents: [],
+    automationComponents: [
+      { label: "Sheet as content calendar", detail: "Non-technical editors queue posts by adding rows and setting a status." },
+      { label: "Upload once, publish everywhere", detail: "One media upload feeds every platform request, avoiding repeated transfers." },
+      { label: "Failure isolation", detail: "Each platform call continues on error, so one network outage doesn't block the others." },
+      { label: "Status write-back", detail: "The sheet is the audit log: DONE and ERROR states show exactly what happened on each run." },
+    ],
+    challenges: [
+      {
+        challenge: "A single platform failing shouldn't stop the other six from publishing.",
+        resolution: "Each platform request continues on error, and the merge step counts successes instead of relying on one branch.",
+      },
+      {
+        challenge: "Each network has different required fields, such as YouTube titles and Pinterest boards.",
+        resolution: "Platform-specific JSON bodies carry the required fields, and the account IDs are kept in one configuration node.",
+      },
+    ],
+    outcomes: [
+      "A queued video is published across the enabled platforms without manual uploads.",
+      "Any row that didn't fully publish is marked ERROR in the sheet for follow-up.",
+    ],
+    lessons: [
+      "Use the spreadsheet as both queue and log; it keeps the operator in control without a custom dashboard.",
+      "Treat partial success as a state to record, not a reason to silently mark a post as done.",
+    ],
+    workflowFile: "/workflows/auto-post.json",
   },
 ];
 

@@ -1,0 +1,1415 @@
+{
+  "name": "Assessments Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "filters": {}
+      },
+      "id": "1907937b-5ef4-400b-9a1c-8d4869d1f3aa",
+      "name": "Gmail Trigger",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        1376,
+        2320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ═══════════════════════════════════════════════════════════════════\n//  WORKFLOW CONFIG — edit the values below before activating.\n//  One sheet + Drive folder per client (the three Switch routes).\n//  All three start pointed at the \"Assessments - Template\" sheet you shared\n//  — paste each client's own spreadsheet ID here when they have their own copy.\n// ═══════════════════════════════════════════════════════════════════\nconst config = {\n  adminEmail: 'admin@yourcompany.com',   // alerts + success summaries go here\n  applicantsSheetName: 'Applicants',\n  rawSheetName: 'Raw',\n  cdmgSheetId: 'REPLACE_WITH_SPREADSHEET_ID',\n  cdmgDriveFolderId: 'PASTE_CDMG_DRIVE_FOLDER_ID',\n  Client BSheetId: 'REPLACE_WITH_SPREADSHEET_ID',\n  Client BDriveFolderId: 'PASTE_Client B_DRIVE_FOLDER_ID',\n  Client CSheetId: 'REPLACE_WITH_SPREADSHEET_ID',\n  Client CDriveFolderId: 'PASTE_Client C_DRIVE_FOLDER_ID',\n};\nconst input = $input.first();\nreturn [{ json: { ...input.json, config }, binary: input.binary || {} }];"
+      },
+      "id": "c3617c12-a40f-4cbc-ba5a-8d6dde030973",
+      "name": "Workflow Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1584,
+        2320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse the incoming Gmail message:\n//  - find the PDF: a Google Drive share link in the email body\n//    (or any direct .pdf URL) -> direct-download URL for \"File Download\"\n//  - detect the client (Switch route) from sender / subject / body keywords\n//    Client A / Client B / Client C. Unrecognised mail defaults to\n//    the Client A lane and is flagged in the success summary — never dropped.\nconst item = $input.first();\nconst j = item.json || {};\nconst subject = j.subject || j.Subject || '';\nconst from = (j.from && j.from.value && j.from.value[0] && j.from.value[0].address) || j.from || j.sender || '';\nconst snippet = j.snippet || '';\nconst bodyText = j.text || j.body || snippet || '';\nconst haystack = (subject + ' ' + from + ' ' + bodyText).toLowerCase();\n\nlet fileUrl = '';\nlet driveFileId = '';\nconst driveMatch = bodyText.match(/drive\\.google\\.com\\/file\\/d\\/([a-zA-Z0-9_-]+)/)\n  || bodyText.match(/drive\\.google\\.com\\/open\\?id=([a-zA-Z0-9_-]+)/)\n  || bodyText.match(/drive\\.google\\.com\\/uc\\?id=([a-zA-Z0-9_-]+)/);\nif (driveMatch) {\n  driveFileId = driveMatch[1];\n  fileUrl = 'https://drive.google.com/uc?export=download&id=' + driveFileId;\n} else {\n  const pdfUrl = bodyText.match(/https?:\\/\\/[^\\s'\"]+\\.pdf/i);\n  if (pdfUrl) fileUrl = pdfUrl[0];\n}\nconst hasPdf = !!fileUrl;\n\nlet client = 'Client A';\nlet clientRecognized = true;\nif (haystack.includes('red line') || haystack.includes('Client B')) client = 'Client B';\nelse if (haystack.includes('Client C')) client = 'Client C';\nelse if (haystack.includes('Client A')) client = 'Client A';\nelse clientRecognized = false;\n\nreturn [{\n  json: {\n    ...j,\n    client, clientRecognized, senderEmail: from, subject,\n    fileUrl, driveFileId, hasPdf,\n    fileName: 'Assessment-' + client.replace(/[^A-Za-z0-9]+/g, '-') + '-' + new Date().toISOString().slice(0, 10) + '.pdf',\n    receivedAt: new Date().toISOString(),\n  },\n}];"
+      },
+      "id": "fe65d572-0e11-4b5e-b349-965ab7dc61e5",
+      "name": "Extract Email Info",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1808,
+        2320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "has-pdf",
+              "leftValue": "={{ $json.hasPdf }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "name": "filter.operator.boolean.true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "63cf7cae-2353-42b9-a618-77cd58dfe5f1",
+      "name": "Has PDF Link?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2032,
+        2320
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Workflow Config').item.json.config.adminEmail }}",
+        "subject": "=⚠️ Assessment email received without a PDF link — {{ $json.subject }}",
+        "emailType": "text",
+        "message": "=An email arrived that looks like an assessment, but no Google Drive PDF link (or direct .pdf URL) was found in it.\n\nFrom: {{ $json.senderEmail }}\nSubject: {{ $json.subject }}\n\nNothing was processed. Please check the email manually.",
+        "options": {}
+      },
+      "id": "f1496dbc-dad8-42ed-a38f-38d58e4ccf81",
+      "name": "Alert - No PDF Link Found",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2032,
+        2496
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "sw-Client A",
+                    "leftValue": "={{ $json.client }}",
+                    "rightValue": "Client A",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.string.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Client A"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "sw-Client B",
+                    "leftValue": "={{ $json.client }}",
+                    "rightValue": "Client B",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.string.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Client B"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "sw-Client C",
+                    "leftValue": "={{ $json.client }}",
+                    "rightValue": "Client C",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.string.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Client C"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "none"
+        }
+      },
+      "id": "c9e20df5-0bbe-4bee-a987-e18c236a14a9",
+      "name": "Switch",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2256,
+        2320
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.fileUrl }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "1b240fbc-7a09-4a9b-9fef-8a9aa8767bcb",
+      "name": "File Download",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2464,
+        2112
+      ]
+    },
+    {
+      "parameters": {
+        "name": "=Assessment-{{ $json.client }}-{{ $json.receivedAt.slice(0, 10) }}.pdf",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "root",
+          "cachedResultName": "/ (Root folder)"
+        },
+        "options": {}
+      },
+      "id": "297fac2a-729e-4b7d-9dda-aaee480b0a63",
+      "name": "Upload file",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2688,
+        2112
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "options": {}
+      },
+      "id": "5ac374d2-6db4-4643-b181-c3f9db3756e0",
+      "name": "Extract from File1",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        2912,
+        2112
+      ]
+    },
+    {
+      "parameters": {
+        "text": "=Assessment report text:\n{{ $json.text }}",
+        "schemaType": "fromJson",
+        "options": {
+          "systemPromptTemplate": "You are an expert Innermetrix ADVanced Insights analyst. Extract ONLY values explicitly printed in this report. Never invent a number, name, or date — return null when a value cannot be read clearly.\n\nDISC: the 'Natural and Adaptive Styles Comparison' shows four pairs 'Natural / Adaptive' in D, I, S, C order (Decisive, Interactive, Stabilizing, Cautious). Each dimension page also states 'Natural X / Adaptive Y'.\n\nVALUES: the 'Seven Dimensions of Value and Motivation' executive summary graph lists seven numbers in graph order: Aesthetic, Economic, Individualistic, Political, Altruist, Regulatory, Theoretical. Assign each number by its POSITION on the graph, not by size — the numbers are not sorted.\n\nDIMENSIONAL BALANCE: External and Internal are decimal ratios (e.g. 0.81 / 0.64). The six capacities are Empathy, Practical Thinking, Systems Judgment, Self Esteem (also written Self Belief), Role Awareness, Self Direction. External Pattern is the code printed with the external pattern summary, e.g. 'I=E>S (L)'.\n\nCATEGORIES: the six 'Report Summary' category scores on a 0-10 scale: Human Resource Management, Performance Management, Personal Motivators, Planning and Organizing, Production Management, Self Management."
+        }
+      },
+      "id": "f0572261-116d-45c3-ba44-11a39648262a",
+      "name": "Information Extractor",
+      "type": "@n8n/n8n-nodes-langchain.informationExtractor",
+      "typeVersion": 1,
+      "position": [
+        3136,
+        2112
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "openai/gpt-4o-mini",
+          "mode": "list",
+          "cachedResultName": "GPT-4o Mini"
+        },
+        "options": {
+          "maxTokens": 6000,
+          "temperature": 0.1
+        }
+      },
+      "id": "34a345a9-da45-4de7-bfa9-a56801148e40",
+      "name": "OpenRouter Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenRouter",
+      "typeVersion": 1,
+      "position": [
+        3136,
+        2272
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"Extracted Data\": two jobs in one node (matches the screenshot, which has\n// a single Code node here).\n//  1) Parse the \"Core Attribute List\" at the end of the report with a regex\n//     (deterministic — all ~78 attributes exactly as printed).\n//  2) Merge with the AI extraction and compute everything the sheet needs\n//     deterministically (no AI guessing): sales-stage scores = mean of their\n//     components, Stress = |Natural-Adaptive| summed, Mean = mean of the\n//     6 stages, strongest/weakest attributes, coach-first stage,\n//     top-2 motivators, 3 lowest (under-used) capacities, Raw row.\nconst extRaw = $input.first().json;\nconst ext = extRaw.output ?? extRaw;\nconst email = $('Extract Email Info').first().json;\nconst text = $('Extract from File1').first().json.text || '';\n\nconst marker = 'Core Attribute List';\nconst idx = text.lastIndexOf(marker);\nconst section = idx >= 0 ? text.slice(idx) : text;\nconst attrs = {};\nconst re = /([A-Z][A-Za-z'&\\-/ ]+?)\\s*\\(([0-9]+(?:\\.[0-9]+)?)\\)/g;\nlet m;\nwhile ((m = re.exec(section)) !== null) {\n  const name = m[1].replace(/\\s+/g, ' ').trim();\n  if (name.length < 3 || name.length > 60) continue;\n  if (name in attrs) continue;\n  attrs[name] = parseFloat(m[2]);\n}\n\nconst round1 = (v) => (v === null || v === undefined ? null : Math.round(v * 10) / 10);\nconst meanOf = (arr) => {\n  const xs = arr.filter((x) => typeof x === 'number' && isFinite(x));\n  return xs.length ? round1(xs.reduce((a, b) => a + b, 0) / xs.length) : null;\n};\nconst norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');\nconst attrByNorm = {};\nfor (const [k, v] of Object.entries(attrs)) attrByNorm[norm(k)] = v;\nconst attr = (name) => { const v = attrByNorm[norm(name)]; return typeof v === 'number' ? v : null; };\n\n// Sales Assessment Profile (p61): each stage = mean of its components.\nconst stages = {\n  Prospecting: ['Initiative', 'Intuitive Decision Making', 'Persistence', 'Role Confidence', 'Self Starting Ability'],\n  Greeting: ['Attitude Toward Others', 'Initiative', 'Relating to Others', 'Sensitivity to Others'],\n  Qualifying: ['Balanced Decision Making', 'Empathetic Outlook', 'Problem and Situation Analysis', 'Self Confidence'],\n  Demonstrating: ['Concrete Organization', 'Problem Solving', 'Project Scheduling', 'Sense of Timing'],\n  Influencing: ['Flexibility', 'Persuading Others', 'Understanding Attitude', 'Understanding Motivational Needs'],\n  Closing: ['Attention to Detail', 'Handling Rejection', 'Results Orientation', 'Self Confidence'],\n};\nconst stageScores = {};\nconst stageComponents = {};\nfor (const [stage, names] of Object.entries(stages)) {\n  stageScores[stage] = meanOf(names.map(attr));\n  for (const n of names) { const v = attr(n); if (v !== null) stageComponents[n] = v; }\n}\n\nconst dn = ext.discNatural || {}, da = ext.discAdaptive || {};\nlet stress = null;\nconst dVals = [dn.decisive, da.decisive, dn.interactive, da.interactive, dn.stabilizing, da.stabilizing, dn.cautious, da.cautious];\nif (dVals.every((x) => typeof x === 'number')) {\n  stress = Math.abs(dn.decisive - da.decisive) + Math.abs(dn.interactive - da.interactive)\n    + Math.abs(dn.stabilizing - da.stabilizing) + Math.abs(dn.cautious - da.cautious);\n}\nconst mean = meanOf(Object.values(stageScores));\nconst entries = Object.entries(attrs);\nconst strongest = entries.length ? entries.reduce((a, b) => (b[1] > a[1] ? b : a)) : [null, null];\nconst weakest = entries.length ? entries.reduce((a, b) => (b[1] < a[1] ? b : a)) : [null, null];\nconst stageEntries = Object.entries(stageScores).filter(([, v]) => v !== null);\nconst coachFirst = stageEntries.length ? stageEntries.reduce((a, b) => (b[1] < a[1] ? b : a))[0] : null;\nconst vals = ext.values || {};\nconst topValues = Object.entries(vals).filter(([, v]) => typeof v === 'number')\n  .sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k]) => k);\nconst lowest3 = [...entries].sort((a, b) => a[1] - b[1]).slice(0, 3).map(([k]) => k);\nconst fullName = [ext.candidateFirstName, ext.candidateLastName].filter(Boolean).join(' ');\nconst db = ext.dimensionalBalance || {};\nif (db && typeof db === 'object') db.reliability = attr('Consistency and Reliability');\n\n// Raw tab columns: Name, Report date, Mean, Prospecting, Greeting,\n// Qualifying, Demonstrating, Influencing, Closing, Stress, Strongest,\n// Weakest, Coach first, Motivators, External pattern, Under used capacities.\nconst rawRow = [fullName, ext.reportDate || '', mean,\n  stageScores.Prospecting, stageScores.Greeting, stageScores.Qualifying,\n  stageScores.Demonstrating, stageScores.Influencing, stageScores.Closing,\n  stress,\n  strongest[0] ? strongest[0] + ' (' + strongest[1] + ')' : '',\n  weakest[0] ? weakest[0] + ' (' + weakest[1] + ')' : '',\n  coachFirst || '', topValues.join(', '), ext.externalPattern || '', lowest3.join(', ')];\n\nconst warnings = [];\nfor (const [k, v] of Object.entries(vals)) {\n  if (v === null || v === undefined) warnings.push('Values: ' + k + ' unreadable in the PDF — left blank, check manually.');\n}\nif (entries.length < 10) warnings.push('Only ' + entries.length + ' core attributes parsed (expected ~78) — check the Core Attribute List page.');\nif (!email.clientRecognized) warnings.push('Client not recognised from the email — routed to the Client A lane, check manually.');\n\nreturn [{ json: {\n  candidateName: fullName,\n  candidateFirstName: ext.candidateFirstName || '',\n  candidateLastName: ext.candidateLastName || '',\n  reportDate: ext.reportDate || '',\n  discNatural: dn, discAdaptive: da, values: vals,\n  dimensionalBalance: db, externalPattern: ext.externalPattern || '',\n  categories: ext.categories || {},\n  stageScores, stageComponents, stress, mean,\n  strongest: strongest[0], strongestScore: strongest[1],\n  weakest: weakest[0], weakestScore: weakest[1],\n  coachFirst, motivators: topValues.join(', '), underUsed: lowest3.join(', '),\n  rawRow, warnings,\n  client: email.client, fileName: email.fileName, subject: email.subject,\n} }];"
+      },
+      "id": "d90a96f4-7bc7-49af-b5cb-44ef771533b9",
+      "name": "Extracted Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3408,
+        2112
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "va-len-Client A",
+              "leftValue": "={{ JSON.stringify($json).length }}",
+              "rightValue": 50,
+              "operator": {
+                "type": "number",
+                "operation": "gt",
+                "name": "filter.operator.number.gt"
+              }
+            },
+            {
+              "id": "va-name-Client A",
+              "leftValue": "={{ $json.candidateFirstName || '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals",
+                "name": "filter.operator.string.notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "199d54a9-37d0-4fd0-ac55-85142ff9bd8d",
+      "name": "Validate Extraction",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3568,
+        2112
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Workflow Config').item.json.config.adminEmail }}",
+        "subject": "=⚠️ Assessment extraction failed — Client A ({{ $('Extract Email Info').first().json.subject }})",
+        "emailType": "text",
+        "message": "=The AI extractor returned no usable data for the attached assessment PDF.\n\nClient: Client A\nSubject: {{ $('Extract Email Info').first().json.subject }}\n\nNothing was written to the sheet. Please review the PDF manually.",
+        "options": {}
+      },
+      "id": "096e79cb-776a-476a-a330-dd81bb9d1e3a",
+      "name": "Alert - Extraction Failed",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3568,
+        2272
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Workflow Config').first().json.config.cdmgSheetId }}/values/{{ $('Workflow Config').first().json.config.applicantsSheetName }}!A1:AZ118",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2",
+        "options": {}
+      },
+      "id": "100b648c-7fe9-43c1-98ea-1a59d1f3a9ca",
+      "name": "Read Headers",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3792,
+        2112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"Prepare Data\": map the combined extraction onto the TRANSPOSED Applicants\n// template — column A = labels, each applicant gets ONE COLUMN (B, C, D, ...).\n// \"Read Headers\" already fetched the whole grid (Applicants!A1:AZ118) in one\n// call: column A holds the labels, row 1 holds the NAME row.\n// The mapper matches the sheet's own labels by section (DISC Natural /\n// Adaptive / Values / Dimensional Balance / Sales), so it keeps working even\n// if a label moves. Formula rows are NEVER written: Delta/Stress 15-19,\n// Values formulas 29-32, Value combos 34-52, World/Internal/Total 63/71/72.\nconst combined = $('Extracted Data').first().json;\nconst cfg = $('Workflow Config').first().json.config;\nconst grid = ($input.first().json.values || []);\nconst labelAt = (r) => ((grid[r - 1] || [])[0] || '');\nconst nameRow = grid[0] || [];\n\nconst colLetter = (n) => { let s = ''; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };\nconst norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');\n\n// First free applicant column = first empty cell in the NAME row (row 1, B:AZ).\n// nameRow[0] is the \"NAME\" label itself, so scanning starts at index 1 (= B).\nlet colIndex = -1;\nfor (let i = 1; i < 52; i++) { if (!nameRow[i]) { colIndex = i + 1; break; } }\nif (colIndex < 2) throw new Error('No free applicant column left (B:AZ are all used).');\nconst col = colLetter(colIndex);\n\nconst SKIP_ROWS = new Set([15,16,17,18,19, 29,30,31,32,\n  34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52, 63,71,72]);\n\nconst dn = combined.discNatural || {}, da = combined.discAdaptive || {};\nconst vals = combined.values || {};\nconst db = combined.dimensionalBalance || {};\nconst valueByNorm = {\n  aesthetic: vals.aesthetic, economic: vals.economic,\n  individualistic: vals.individualistic, political: vals.political,\n  altruistic: vals.altruistic, altruist: vals.altruistic,\n  regulatory: vals.regulatory, theoretical: vals.theoretical,\n  external: db.external, internal: db.internal,\n  empathy: db.empathy, practicalthinking: db.practicalThinking,\n  systemsjudgment: db.systemsJudgment,\n  selfesteem: db.selfEsteem, selfesteemselfbelief: db.selfEsteem,\n  roleawareness: db.roleAwareness, selfdirection: db.selfDirection,\n  reliability: db.reliability,\n  externalpattern: combined.externalPattern, pattern: combined.externalPattern,\n};\nconst discByNorm = { decisive: 'decisive', interactive: 'interactive', stabilizing: 'stabilizing', cautious: 'cautious' };\nconst stageScoreByNorm = {};\nfor (const [k, v] of Object.entries(combined.stageScores || {})) stageScoreByNorm[norm(k)] = v;\nconst stageCompByNorm = {};\nfor (const [k, v] of Object.entries(combined.stageComponents || {})) stageCompByNorm[norm(k)] = v;\n\nconst updates = [];\nconst unmapped = [];\nlet section = '';\nlet salesSeenBlank = false;\nconst maxRow = grid.length;\nfor (let r = 1; r <= maxRow; r++) {\n  if (SKIP_ROWS.has(r)) continue;\n  const rawLabel = labelAt(r);\n  const label = norm(rawLabel);\n  if (!label) { if (section === 'sales') salesSeenBlank = true; continue; }\n  if (label.includes('discnatural')) { section = 'natural'; continue; }\n  if (label.includes('discadaptive')) { section = 'adaptive'; continue; }\n  if (label.includes('values')) { section = 'values'; continue; }\n  if (label.includes('dimensionalbalance')) { section = 'dimensional'; continue; }\n  if (label.includes('salesassessmentprofile')) { section = 'sales'; salesSeenBlank = false; continue; }\n  if (label === 'advancedinsights') { section = ''; continue; }\n\n  let value;\n  if (r === 1 && label === 'name') value = combined.candidateName;\n  else if (r === 2 && label === 'lastname') value = combined.candidateLastName;\n  else if ((section === 'natural' || section === 'adaptive') && label in discByNorm) {\n    const key = discByNorm[label];\n    value = section === 'natural' ? dn[key] : da[key];\n  }\n  else if (section === 'values' && label in valueByNorm) value = valueByNorm[label];\n  else if (section === 'dimensional' && label in valueByNorm) value = valueByNorm[label];\n  else if (section === 'sales') {\n    if (!salesSeenBlank && label in stageScoreByNorm) value = stageScoreByNorm[label];\n    else if (salesSeenBlank && label in stageCompByNorm) value = stageCompByNorm[label];\n    // Stage-name labels after the blank row are sub-headings — skipped.\n  }\n  if (value === undefined || value === null || value === '') {\n    if (value === null && (section === 'values' || section === 'dimensional')) {\n      unmapped.push(rawLabel + ' (row ' + r + '): value missing in the PDF');\n    }\n    continue;\n  }\n  updates.push({ range: cfg.applicantsSheetName + '!' + col + r, values: [[value]] });\n}\nif (updates.length === 0) throw new Error('Nothing mapped to the sheet — check the template labels.');\nconst warnings = (combined.warnings || []).concat(unmapped);\nreturn [{ json: {\n  ...combined,\n  spreadsheetId: cfg.cdmgSheetId,\n  applicantsSheetName: cfg.applicantsSheetName,\n  rawSheetName: cfg.rawSheetName,\n  column: col, updates, mappedCount: updates.length, warnings,\n} }];\n"
+      },
+      "id": "3106f5a4-3501-4e53-bce1-b8bff6f75697",
+      "name": "Prepare Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4016,
+        2112
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $json.spreadsheetId }}/values:batchUpdate",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ valueInputOption: 'USER_ENTERED', data: $json.updates }) }}",
+        "options": {}
+      },
+      "id": "4f9da2d0-38f5-4aa1-94be-d7282bcf0d61",
+      "name": "Send Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4224,
+        2112
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Prepare Data').first().json.spreadsheetId }}/values/{{ $('Prepare Data').first().json.rawSheetName }}!A:P:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ majorDimension: 'ROWS', values: [$('Prepare Data').first().json.rawRow] }) }}",
+        "options": {}
+      },
+      "id": "2ac9a612-9a43-436d-a72a-54529ac60433",
+      "name": "Append Raw Row",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4448,
+        2112
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Workflow Config').item.json.config.adminEmail }}",
+        "subject": "=✅ Assessment processed — {{ $('Extracted Data').first().json.candidateName }} (Client A, column {{ $('Prepare Data').first().json.column }})",
+        "emailType": "text",
+        "message": "=Assessment processed successfully.\n\nCandidate: {{ $('Extracted Data').first().json.candidateName }}\nClient: Client A\nReport date: {{ $('Extracted Data').first().json.reportDate }}\nColumn: {{ $('Prepare Data').first().json.column }} (Applicants tab)\nCells written: {{ $('Prepare Data').first().json.mappedCount }}\nRaw row appended: yes\n\nDISC Natural D/I/S/C: {{ $('Extracted Data').first().json.discNatural.decisive }} / {{ $('Extracted Data').first().json.discNatural.interactive }} / {{ $('Extracted Data').first().json.discNatural.stabilizing }} / {{ $('Extracted Data').first().json.discNatural.cautious }}\nDISC Adaptive D/I/S/C: {{ $('Extracted Data').first().json.discAdaptive.decisive }} / {{ $('Extracted Data').first().json.discAdaptive.interactive }} / {{ $('Extracted Data').first().json.discAdaptive.stabilizing }} / {{ $('Extracted Data').first().json.discAdaptive.cautious }}\nStress: {{ $('Extracted Data').first().json.stress }}\nStrongest: {{ $('Extracted Data').first().json.strongest }} ({{ $('Extracted Data').first().json.strongestScore }})\nWeakest: {{ $('Extracted Data').first().json.weakest }} ({{ $('Extracted Data').first().json.weakestScore }})\nCoach first: {{ $('Extracted Data').first().json.coachFirst }}\n\nWarnings:\n{{ $('Prepare Data').first().json.warnings.join('\\n') || 'none' }}\n\nFormulas were not touched — Delta, Stress, Sales Power, Value Combos and Dimensional Balance totals computed themselves.",
+        "options": {}
+      },
+      "id": "f063231f-8fa8-4870-bdc1-e5505b4180f0",
+      "name": "Send Success Summary",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4672,
+        2112
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.fileUrl }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "c9b25495-4172-414e-80db-49427b86deca",
+      "name": "File Download1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2464,
+        2464
+      ]
+    },
+    {
+      "parameters": {
+        "name": "=Assessment-{{ $json.client }}-{{ $json.receivedAt.slice(0, 10) }}.pdf",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "root",
+          "cachedResultName": "/ (Root folder)"
+        },
+        "options": {}
+      },
+      "id": "61ed0c71-403c-4af8-a9bb-5aac98da28d6",
+      "name": "Upload file1",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2688,
+        2464
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "options": {}
+      },
+      "id": "a9886b4d-ce6b-42c4-8888-f9cd5857410b",
+      "name": "Extract from File2",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        2912,
+        2464
+      ]
+    },
+    {
+      "parameters": {
+        "text": "=Assessment report text:\n{{ $json.text }}",
+        "schemaType": "fromJson",
+        "options": {
+          "systemPromptTemplate": "You are an expert Innermetrix ADVanced Insights analyst. Extract ONLY values explicitly printed in this report. Never invent a number, name, or date — return null when a value cannot be read clearly.\n\nDISC: the 'Natural and Adaptive Styles Comparison' shows four pairs 'Natural / Adaptive' in D, I, S, C order (Decisive, Interactive, Stabilizing, Cautious). Each dimension page also states 'Natural X / Adaptive Y'.\n\nVALUES: the 'Seven Dimensions of Value and Motivation' executive summary graph lists seven numbers in graph order: Aesthetic, Economic, Individualistic, Political, Altruist, Regulatory, Theoretical. Assign each number by its POSITION on the graph, not by size — the numbers are not sorted.\n\nDIMENSIONAL BALANCE: External and Internal are decimal ratios (e.g. 0.81 / 0.64). The six capacities are Empathy, Practical Thinking, Systems Judgment, Self Esteem (also written Self Belief), Role Awareness, Self Direction. External Pattern is the code printed with the external pattern summary, e.g. 'I=E>S (L)'.\n\nCATEGORIES: the six 'Report Summary' category scores on a 0-10 scale: Human Resource Management, Performance Management, Personal Motivators, Planning and Organizing, Production Management, Self Management."
+        }
+      },
+      "id": "5b1bc6c8-90eb-47ba-8b4e-6dce1e220233",
+      "name": "Information Extractor1",
+      "type": "@n8n/n8n-nodes-langchain.informationExtractor",
+      "typeVersion": 1,
+      "position": [
+        3136,
+        2464
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "openai/gpt-4o-mini",
+          "mode": "list",
+          "cachedResultName": "GPT-4o Mini"
+        },
+        "options": {
+          "maxTokens": 6000,
+          "temperature": 0.1
+        }
+      },
+      "id": "9000feb6-12c4-455f-a584-056fb04d4e6a",
+      "name": "OpenRouter Chat Model1",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenRouter",
+      "typeVersion": 1,
+      "position": [
+        3136,
+        2608
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"Extracted Data\": two jobs in one node (matches the screenshot, which has\n// a single Code node here).\n//  1) Parse the \"Core Attribute List\" at the end of the report with a regex\n//     (deterministic — all ~78 attributes exactly as printed).\n//  2) Merge with the AI extraction and compute everything the sheet needs\n//     deterministically (no AI guessing): sales-stage scores = mean of their\n//     components, Stress = |Natural-Adaptive| summed, Mean = mean of the\n//     6 stages, strongest/weakest attributes, coach-first stage,\n//     top-2 motivators, 3 lowest (under-used) capacities, Raw row.\nconst extRaw = $input.first().json;\nconst ext = extRaw.output ?? extRaw;\nconst email = $('Extract Email Info').first().json;\nconst text = $('Extract from File2').first().json.text || '';\n\nconst marker = 'Core Attribute List';\nconst idx = text.lastIndexOf(marker);\nconst section = idx >= 0 ? text.slice(idx) : text;\nconst attrs = {};\nconst re = /([A-Z][A-Za-z'&\\-/ ]+?)\\s*\\(([0-9]+(?:\\.[0-9]+)?)\\)/g;\nlet m;\nwhile ((m = re.exec(section)) !== null) {\n  const name = m[1].replace(/\\s+/g, ' ').trim();\n  if (name.length < 3 || name.length > 60) continue;\n  if (name in attrs) continue;\n  attrs[name] = parseFloat(m[2]);\n}\n\nconst round1 = (v) => (v === null || v === undefined ? null : Math.round(v * 10) / 10);\nconst meanOf = (arr) => {\n  const xs = arr.filter((x) => typeof x === 'number' && isFinite(x));\n  return xs.length ? round1(xs.reduce((a, b) => a + b, 0) / xs.length) : null;\n};\nconst norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');\nconst attrByNorm = {};\nfor (const [k, v] of Object.entries(attrs)) attrByNorm[norm(k)] = v;\nconst attr = (name) => { const v = attrByNorm[norm(name)]; return typeof v === 'number' ? v : null; };\n\n// Sales Assessment Profile (p61): each stage = mean of its components.\nconst stages = {\n  Prospecting: ['Initiative', 'Intuitive Decision Making', 'Persistence', 'Role Confidence', 'Self Starting Ability'],\n  Greeting: ['Attitude Toward Others', 'Initiative', 'Relating to Others', 'Sensitivity to Others'],\n  Qualifying: ['Balanced Decision Making', 'Empathetic Outlook', 'Problem and Situation Analysis', 'Self Confidence'],\n  Demonstrating: ['Concrete Organization', 'Problem Solving', 'Project Scheduling', 'Sense of Timing'],\n  Influencing: ['Flexibility', 'Persuading Others', 'Understanding Attitude', 'Understanding Motivational Needs'],\n  Closing: ['Attention to Detail', 'Handling Rejection', 'Results Orientation', 'Self Confidence'],\n};\nconst stageScores = {};\nconst stageComponents = {};\nfor (const [stage, names] of Object.entries(stages)) {\n  stageScores[stage] = meanOf(names.map(attr));\n  for (const n of names) { const v = attr(n); if (v !== null) stageComponents[n] = v; }\n}\n\nconst dn = ext.discNatural || {}, da = ext.discAdaptive || {};\nlet stress = null;\nconst dVals = [dn.decisive, da.decisive, dn.interactive, da.interactive, dn.stabilizing, da.stabilizing, dn.cautious, da.cautious];\nif (dVals.every((x) => typeof x === 'number')) {\n  stress = Math.abs(dn.decisive - da.decisive) + Math.abs(dn.interactive - da.interactive)\n    + Math.abs(dn.stabilizing - da.stabilizing) + Math.abs(dn.cautious - da.cautious);\n}\nconst mean = meanOf(Object.values(stageScores));\nconst entries = Object.entries(attrs);\nconst strongest = entries.length ? entries.reduce((a, b) => (b[1] > a[1] ? b : a)) : [null, null];\nconst weakest = entries.length ? entries.reduce((a, b) => (b[1] < a[1] ? b : a)) : [null, null];\nconst stageEntries = Object.entries(stageScores).filter(([, v]) => v !== null);\nconst coachFirst = stageEntries.length ? stageEntries.reduce((a, b) => (b[1] < a[1] ? b : a))[0] : null;\nconst vals = ext.values || {};\nconst topValues = Object.entries(vals).filter(([, v]) => typeof v === 'number')\n  .sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k]) => k);\nconst lowest3 = [...entries].sort((a, b) => a[1] - b[1]).slice(0, 3).map(([k]) => k);\nconst fullName = [ext.candidateFirstName, ext.candidateLastName].filter(Boolean).join(' ');\nconst db = ext.dimensionalBalance || {};\nif (db && typeof db === 'object') db.reliability = attr('Consistency and Reliability');\n\n// Raw tab columns: Name, Report date, Mean, Prospecting, Greeting,\n// Qualifying, Demonstrating, Influencing, Closing, Stress, Strongest,\n// Weakest, Coach first, Motivators, External pattern, Under used capacities.\nconst rawRow = [fullName, ext.reportDate || '', mean,\n  stageScores.Prospecting, stageScores.Greeting, stageScores.Qualifying,\n  stageScores.Demonstrating, stageScores.Influencing, stageScores.Closing,\n  stress,\n  strongest[0] ? strongest[0] + ' (' + strongest[1] + ')' : '',\n  weakest[0] ? weakest[0] + ' (' + weakest[1] + ')' : '',\n  coachFirst || '', topValues.join(', '), ext.externalPattern || '', lowest3.join(', ')];\n\nconst warnings = [];\nfor (const [k, v] of Object.entries(vals)) {\n  if (v === null || v === undefined) warnings.push('Values: ' + k + ' unreadable in the PDF — left blank, check manually.');\n}\nif (entries.length < 10) warnings.push('Only ' + entries.length + ' core attributes parsed (expected ~78) — check the Core Attribute List page.');\nif (!email.clientRecognized) warnings.push('Client not recognised from the email — routed to the Client A lane, check manually.');\n\nreturn [{ json: {\n  candidateName: fullName,\n  candidateFirstName: ext.candidateFirstName || '',\n  candidateLastName: ext.candidateLastName || '',\n  reportDate: ext.reportDate || '',\n  discNatural: dn, discAdaptive: da, values: vals,\n  dimensionalBalance: db, externalPattern: ext.externalPattern || '',\n  categories: ext.categories || {},\n  stageScores, stageComponents, stress, mean,\n  strongest: strongest[0], strongestScore: strongest[1],\n  weakest: weakest[0], weakestScore: weakest[1],\n  coachFirst, motivators: topValues.join(', '), underUsed: lowest3.join(', '),\n  rawRow, warnings,\n  client: email.client, fileName: email.fileName, subject: email.subject,\n} }];"
+      },
+      "id": "2ee79f72-fab4-4952-8dcf-ea7404f023bc",
+      "name": "Extracted Data1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3408,
+        2464
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "va-len-Client B",
+              "leftValue": "={{ JSON.stringify($json).length }}",
+              "rightValue": 50,
+              "operator": {
+                "type": "number",
+                "operation": "gt",
+                "name": "filter.operator.number.gt"
+              }
+            },
+            {
+              "id": "va-name-Client B",
+              "leftValue": "={{ $json.candidateFirstName || '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals",
+                "name": "filter.operator.string.notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "6e095f22-2d53-4529-b382-dfaf07b05b51",
+      "name": "Validate Extraction1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3568,
+        2464
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Workflow Config').item.json.config.adminEmail }}",
+        "subject": "=⚠️ Assessment extraction failed — Client B ({{ $('Extract Email Info').first().json.subject }})",
+        "emailType": "text",
+        "message": "=The AI extractor returned no usable data for the attached assessment PDF.\n\nClient: Client B\nSubject: {{ $('Extract Email Info').first().json.subject }}\n\nNothing was written to the sheet. Please review the PDF manually.",
+        "options": {}
+      },
+      "id": "b75e1933-7e11-4d1a-bbe2-1ae65559f7a2",
+      "name": "Alert - Extraction Failed1",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3568,
+        2608
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Workflow Config').first().json.config.Client BSheetId }}/values/{{ $('Workflow Config').first().json.config.applicantsSheetName }}!A1:AZ118",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2",
+        "options": {}
+      },
+      "id": "f2eb6c0b-94b2-4f1d-a71a-fe83bb200bf5",
+      "name": "Read Headers1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3792,
+        2464
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"Prepare Data\": map the combined extraction onto the TRANSPOSED Applicants\n// template — column A = labels, each applicant gets ONE COLUMN (B, C, D, ...).\n// \"Read Headers\" already fetched the whole grid (Applicants!A1:AZ118) in one\n// call: column A holds the labels, row 1 holds the NAME row.\n// The mapper matches the sheet's own labels by section (DISC Natural /\n// Adaptive / Values / Dimensional Balance / Sales), so it keeps working even\n// if a label moves. Formula rows are NEVER written: Delta/Stress 15-19,\n// Values formulas 29-32, Value combos 34-52, World/Internal/Total 63/71/72.\nconst combined = $('Extracted Data1').first().json;\nconst cfg = $('Workflow Config').first().json.config;\nconst grid = ($input.first().json.values || []);\nconst labelAt = (r) => ((grid[r - 1] || [])[0] || '');\nconst nameRow = grid[0] || [];\n\nconst colLetter = (n) => { let s = ''; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };\nconst norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');\n\n// First free applicant column = first empty cell in the NAME row (row 1, B:AZ).\n// nameRow[0] is the \"NAME\" label itself, so scanning starts at index 1 (= B).\nlet colIndex = -1;\nfor (let i = 1; i < 52; i++) { if (!nameRow[i]) { colIndex = i + 1; break; } }\nif (colIndex < 2) throw new Error('No free applicant column left (B:AZ are all used).');\nconst col = colLetter(colIndex);\n\nconst SKIP_ROWS = new Set([15,16,17,18,19, 29,30,31,32,\n  34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52, 63,71,72]);\n\nconst dn = combined.discNatural || {}, da = combined.discAdaptive || {};\nconst vals = combined.values || {};\nconst db = combined.dimensionalBalance || {};\nconst valueByNorm = {\n  aesthetic: vals.aesthetic, economic: vals.economic,\n  individualistic: vals.individualistic, political: vals.political,\n  altruistic: vals.altruistic, altruist: vals.altruistic,\n  regulatory: vals.regulatory, theoretical: vals.theoretical,\n  external: db.external, internal: db.internal,\n  empathy: db.empathy, practicalthinking: db.practicalThinking,\n  systemsjudgment: db.systemsJudgment,\n  selfesteem: db.selfEsteem, selfesteemselfbelief: db.selfEsteem,\n  roleawareness: db.roleAwareness, selfdirection: db.selfDirection,\n  reliability: db.reliability,\n  externalpattern: combined.externalPattern, pattern: combined.externalPattern,\n};\nconst discByNorm = { decisive: 'decisive', interactive: 'interactive', stabilizing: 'stabilizing', cautious: 'cautious' };\nconst stageScoreByNorm = {};\nfor (const [k, v] of Object.entries(combined.stageScores || {})) stageScoreByNorm[norm(k)] = v;\nconst stageCompByNorm = {};\nfor (const [k, v] of Object.entries(combined.stageComponents || {})) stageCompByNorm[norm(k)] = v;\n\nconst updates = [];\nconst unmapped = [];\nlet section = '';\nlet salesSeenBlank = false;\nconst maxRow = grid.length;\nfor (let r = 1; r <= maxRow; r++) {\n  if (SKIP_ROWS.has(r)) continue;\n  const rawLabel = labelAt(r);\n  const label = norm(rawLabel);\n  if (!label) { if (section === 'sales') salesSeenBlank = true; continue; }\n  if (label.includes('discnatural')) { section = 'natural'; continue; }\n  if (label.includes('discadaptive')) { section = 'adaptive'; continue; }\n  if (label.includes('values')) { section = 'values'; continue; }\n  if (label.includes('dimensionalbalance')) { section = 'dimensional'; continue; }\n  if (label.includes('salesassessmentprofile')) { section = 'sales'; salesSeenBlank = false; continue; }\n  if (label === 'advancedinsights') { section = ''; continue; }\n\n  let value;\n  if (r === 1 && label === 'name') value = combined.candidateName;\n  else if (r === 2 && label === 'lastname') value = combined.candidateLastName;\n  else if ((section === 'natural' || section === 'adaptive') && label in discByNorm) {\n    const key = discByNorm[label];\n    value = section === 'natural' ? dn[key] : da[key];\n  }\n  else if (section === 'values' && label in valueByNorm) value = valueByNorm[label];\n  else if (section === 'dimensional' && label in valueByNorm) value = valueByNorm[label];\n  else if (section === 'sales') {\n    if (!salesSeenBlank && label in stageScoreByNorm) value = stageScoreByNorm[label];\n    else if (salesSeenBlank && label in stageCompByNorm) value = stageCompByNorm[label];\n    // Stage-name labels after the blank row are sub-headings — skipped.\n  }\n  if (value === undefined || value === null || value === '') {\n    if (value === null && (section === 'values' || section === 'dimensional')) {\n      unmapped.push(rawLabel + ' (row ' + r + '): value missing in the PDF');\n    }\n    continue;\n  }\n  updates.push({ range: cfg.applicantsSheetName + '!' + col + r, values: [[value]] });\n}\nif (updates.length === 0) throw new Error('Nothing mapped to the sheet — check the template labels.');\nconst warnings = (combined.warnings || []).concat(unmapped);\nreturn [{ json: {\n  ...combined,\n  spreadsheetId: cfg.Client BSheetId,\n  applicantsSheetName: cfg.applicantsSheetName,\n  rawSheetName: cfg.rawSheetName,\n  column: col, updates, mappedCount: updates.length, warnings,\n} }];\n"
+      },
+      "id": "5c6315b8-d44a-4995-8d7d-39171d885a9c",
+      "name": "Prepare Data1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4016,
+        2464
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $json.spreadsheetId }}/values:batchUpdate",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ valueInputOption: 'USER_ENTERED', data: $json.updates }) }}",
+        "options": {}
+      },
+      "id": "eebcb99e-466e-4439-83e1-7aae37022544",
+      "name": "Send Data1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4224,
+        2464
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Prepare Data1').first().json.spreadsheetId }}/values/{{ $('Prepare Data1').first().json.rawSheetName }}!A:P:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ majorDimension: 'ROWS', values: [$('Prepare Data1').first().json.rawRow] }) }}",
+        "options": {}
+      },
+      "id": "9eeb7ddc-49f0-464b-ba11-4804200309e4",
+      "name": "Append Raw Row1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4448,
+        2464
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Workflow Config').item.json.config.adminEmail }}",
+        "subject": "=✅ Assessment processed — {{ $('Extracted Data1').first().json.candidateName }} (Client B, column {{ $('Prepare Data1').first().json.column }})",
+        "emailType": "text",
+        "message": "=Assessment processed successfully.\n\nCandidate: {{ $('Extracted Data1').first().json.candidateName }}\nClient: Client B\nReport date: {{ $('Extracted Data1').first().json.reportDate }}\nColumn: {{ $('Prepare Data1').first().json.column }} (Applicants tab)\nCells written: {{ $('Prepare Data1').first().json.mappedCount }}\nRaw row appended: yes\n\nDISC Natural D/I/S/C: {{ $('Extracted Data1').first().json.discNatural.decisive }} / {{ $('Extracted Data1').first().json.discNatural.interactive }} / {{ $('Extracted Data1').first().json.discNatural.stabilizing }} / {{ $('Extracted Data1').first().json.discNatural.cautious }}\nDISC Adaptive D/I/S/C: {{ $('Extracted Data1').first().json.discAdaptive.decisive }} / {{ $('Extracted Data1').first().json.discAdaptive.interactive }} / {{ $('Extracted Data1').first().json.discAdaptive.stabilizing }} / {{ $('Extracted Data1').first().json.discAdaptive.cautious }}\nStress: {{ $('Extracted Data1').first().json.stress }}\nStrongest: {{ $('Extracted Data1').first().json.strongest }} ({{ $('Extracted Data1').first().json.strongestScore }})\nWeakest: {{ $('Extracted Data1').first().json.weakest }} ({{ $('Extracted Data1').first().json.weakestScore }})\nCoach first: {{ $('Extracted Data1').first().json.coachFirst }}\n\nWarnings:\n{{ $('Prepare Data1').first().json.warnings.join('\\n') || 'none' }}\n\nFormulas were not touched — Delta, Stress, Sales Power, Value Combos and Dimensional Balance totals computed themselves.",
+        "options": {}
+      },
+      "id": "8675d2c8-a2d1-4990-a779-80c4be55a163",
+      "name": "Send Success Summary1",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4672,
+        2464
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.fileUrl }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "5a94a6b1-74a4-46a4-8667-52343f6f45aa",
+      "name": "File Download2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2464,
+        2848
+      ]
+    },
+    {
+      "parameters": {
+        "name": "=Assessment-{{ $json.client }}-{{ $json.receivedAt.slice(0, 10) }}.pdf",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "root",
+          "cachedResultName": "/ (Root folder)"
+        },
+        "options": {}
+      },
+      "id": "fa6a5d1f-5c8a-40e9-b26a-f4d6a84af1c5",
+      "name": "Upload file2",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2688,
+        2848
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "options": {}
+      },
+      "id": "99fea8de-1738-4dbd-b428-1ddb7e7e6559",
+      "name": "Extract from File3",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        2912,
+        2848
+      ]
+    },
+    {
+      "parameters": {
+        "text": "=Assessment report text:\n{{ $json.text }}",
+        "schemaType": "fromJson",
+        "options": {
+          "systemPromptTemplate": "You are an expert Innermetrix ADVanced Insights analyst. Extract ONLY values explicitly printed in this report. Never invent a number, name, or date — return null when a value cannot be read clearly.\n\nDISC: the 'Natural and Adaptive Styles Comparison' shows four pairs 'Natural / Adaptive' in D, I, S, C order (Decisive, Interactive, Stabilizing, Cautious). Each dimension page also states 'Natural X / Adaptive Y'.\n\nVALUES: the 'Seven Dimensions of Value and Motivation' executive summary graph lists seven numbers in graph order: Aesthetic, Economic, Individualistic, Political, Altruist, Regulatory, Theoretical. Assign each number by its POSITION on the graph, not by size — the numbers are not sorted.\n\nDIMENSIONAL BALANCE: External and Internal are decimal ratios (e.g. 0.81 / 0.64). The six capacities are Empathy, Practical Thinking, Systems Judgment, Self Esteem (also written Self Belief), Role Awareness, Self Direction. External Pattern is the code printed with the external pattern summary, e.g. 'I=E>S (L)'.\n\nCATEGORIES: the six 'Report Summary' category scores on a 0-10 scale: Human Resource Management, Performance Management, Personal Motivators, Planning and Organizing, Production Management, Self Management."
+        }
+      },
+      "id": "448e7275-3ff3-4077-9524-e9c387fb03ab",
+      "name": "Information Extractor2",
+      "type": "@n8n/n8n-nodes-langchain.informationExtractor",
+      "typeVersion": 1,
+      "position": [
+        3136,
+        2848
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "openai/gpt-4o-mini",
+          "mode": "list",
+          "cachedResultName": "GPT-4o Mini"
+        },
+        "options": {
+          "maxTokens": 6000,
+          "temperature": 0.1
+        }
+      },
+      "id": "5c28c98b-2306-4b36-9384-120da3e27608",
+      "name": "OpenRouter Chat Model2",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenRouter",
+      "typeVersion": 1,
+      "position": [
+        3136,
+        2992
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"Extracted Data\": two jobs in one node (matches the screenshot, which has\n// a single Code node here).\n//  1) Parse the \"Core Attribute List\" at the end of the report with a regex\n//     (deterministic — all ~78 attributes exactly as printed).\n//  2) Merge with the AI extraction and compute everything the sheet needs\n//     deterministically (no AI guessing): sales-stage scores = mean of their\n//     components, Stress = |Natural-Adaptive| summed, Mean = mean of the\n//     6 stages, strongest/weakest attributes, coach-first stage,\n//     top-2 motivators, 3 lowest (under-used) capacities, Raw row.\nconst extRaw = $input.first().json;\nconst ext = extRaw.output ?? extRaw;\nconst email = $('Extract Email Info').first().json;\nconst text = $('Extract from File3').first().json.text || '';\n\nconst marker = 'Core Attribute List';\nconst idx = text.lastIndexOf(marker);\nconst section = idx >= 0 ? text.slice(idx) : text;\nconst attrs = {};\nconst re = /([A-Z][A-Za-z'&\\-/ ]+?)\\s*\\(([0-9]+(?:\\.[0-9]+)?)\\)/g;\nlet m;\nwhile ((m = re.exec(section)) !== null) {\n  const name = m[1].replace(/\\s+/g, ' ').trim();\n  if (name.length < 3 || name.length > 60) continue;\n  if (name in attrs) continue;\n  attrs[name] = parseFloat(m[2]);\n}\n\nconst round1 = (v) => (v === null || v === undefined ? null : Math.round(v * 10) / 10);\nconst meanOf = (arr) => {\n  const xs = arr.filter((x) => typeof x === 'number' && isFinite(x));\n  return xs.length ? round1(xs.reduce((a, b) => a + b, 0) / xs.length) : null;\n};\nconst norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');\nconst attrByNorm = {};\nfor (const [k, v] of Object.entries(attrs)) attrByNorm[norm(k)] = v;\nconst attr = (name) => { const v = attrByNorm[norm(name)]; return typeof v === 'number' ? v : null; };\n\n// Sales Assessment Profile (p61): each stage = mean of its components.\nconst stages = {\n  Prospecting: ['Initiative', 'Intuitive Decision Making', 'Persistence', 'Role Confidence', 'Self Starting Ability'],\n  Greeting: ['Attitude Toward Others', 'Initiative', 'Relating to Others', 'Sensitivity to Others'],\n  Qualifying: ['Balanced Decision Making', 'Empathetic Outlook', 'Problem and Situation Analysis', 'Self Confidence'],\n  Demonstrating: ['Concrete Organization', 'Problem Solving', 'Project Scheduling', 'Sense of Timing'],\n  Influencing: ['Flexibility', 'Persuading Others', 'Understanding Attitude', 'Understanding Motivational Needs'],\n  Closing: ['Attention to Detail', 'Handling Rejection', 'Results Orientation', 'Self Confidence'],\n};\nconst stageScores = {};\nconst stageComponents = {};\nfor (const [stage, names] of Object.entries(stages)) {\n  stageScores[stage] = meanOf(names.map(attr));\n  for (const n of names) { const v = attr(n); if (v !== null) stageComponents[n] = v; }\n}\n\nconst dn = ext.discNatural || {}, da = ext.discAdaptive || {};\nlet stress = null;\nconst dVals = [dn.decisive, da.decisive, dn.interactive, da.interactive, dn.stabilizing, da.stabilizing, dn.cautious, da.cautious];\nif (dVals.every((x) => typeof x === 'number')) {\n  stress = Math.abs(dn.decisive - da.decisive) + Math.abs(dn.interactive - da.interactive)\n    + Math.abs(dn.stabilizing - da.stabilizing) + Math.abs(dn.cautious - da.cautious);\n}\nconst mean = meanOf(Object.values(stageScores));\nconst entries = Object.entries(attrs);\nconst strongest = entries.length ? entries.reduce((a, b) => (b[1] > a[1] ? b : a)) : [null, null];\nconst weakest = entries.length ? entries.reduce((a, b) => (b[1] < a[1] ? b : a)) : [null, null];\nconst stageEntries = Object.entries(stageScores).filter(([, v]) => v !== null);\nconst coachFirst = stageEntries.length ? stageEntries.reduce((a, b) => (b[1] < a[1] ? b : a))[0] : null;\nconst vals = ext.values || {};\nconst topValues = Object.entries(vals).filter(([, v]) => typeof v === 'number')\n  .sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k]) => k);\nconst lowest3 = [...entries].sort((a, b) => a[1] - b[1]).slice(0, 3).map(([k]) => k);\nconst fullName = [ext.candidateFirstName, ext.candidateLastName].filter(Boolean).join(' ');\nconst db = ext.dimensionalBalance || {};\nif (db && typeof db === 'object') db.reliability = attr('Consistency and Reliability');\n\n// Raw tab columns: Name, Report date, Mean, Prospecting, Greeting,\n// Qualifying, Demonstrating, Influencing, Closing, Stress, Strongest,\n// Weakest, Coach first, Motivators, External pattern, Under used capacities.\nconst rawRow = [fullName, ext.reportDate || '', mean,\n  stageScores.Prospecting, stageScores.Greeting, stageScores.Qualifying,\n  stageScores.Demonstrating, stageScores.Influencing, stageScores.Closing,\n  stress,\n  strongest[0] ? strongest[0] + ' (' + strongest[1] + ')' : '',\n  weakest[0] ? weakest[0] + ' (' + weakest[1] + ')' : '',\n  coachFirst || '', topValues.join(', '), ext.externalPattern || '', lowest3.join(', ')];\n\nconst warnings = [];\nfor (const [k, v] of Object.entries(vals)) {\n  if (v === null || v === undefined) warnings.push('Values: ' + k + ' unreadable in the PDF — left blank, check manually.');\n}\nif (entries.length < 10) warnings.push('Only ' + entries.length + ' core attributes parsed (expected ~78) — check the Core Attribute List page.');\nif (!email.clientRecognized) warnings.push('Client not recognised from the email — routed to the Client A lane, check manually.');\n\nreturn [{ json: {\n  candidateName: fullName,\n  candidateFirstName: ext.candidateFirstName || '',\n  candidateLastName: ext.candidateLastName || '',\n  reportDate: ext.reportDate || '',\n  discNatural: dn, discAdaptive: da, values: vals,\n  dimensionalBalance: db, externalPattern: ext.externalPattern || '',\n  categories: ext.categories || {},\n  stageScores, stageComponents, stress, mean,\n  strongest: strongest[0], strongestScore: strongest[1],\n  weakest: weakest[0], weakestScore: weakest[1],\n  coachFirst, motivators: topValues.join(', '), underUsed: lowest3.join(', '),\n  rawRow, warnings,\n  client: email.client, fileName: email.fileName, subject: email.subject,\n} }];"
+      },
+      "id": "9bf1e75b-7b1f-44b5-a98a-44486ed1f560",
+      "name": "Extracted Data2",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3392,
+        2848
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "va-len-Client C",
+              "leftValue": "={{ JSON.stringify($json).length }}",
+              "rightValue": 50,
+              "operator": {
+                "type": "number",
+                "operation": "gt",
+                "name": "filter.operator.number.gt"
+              }
+            },
+            {
+              "id": "va-name-Client C",
+              "leftValue": "={{ $json.candidateFirstName || '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals",
+                "name": "filter.operator.string.notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "b834ae6e-13f3-4fe1-a6e9-a5ad6742ef5d",
+      "name": "Validate Extraction2",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3568,
+        2848
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Workflow Config').item.json.config.adminEmail }}",
+        "subject": "=⚠️ Assessment extraction failed — Client C ({{ $('Extract Email Info').first().json.subject }})",
+        "emailType": "text",
+        "message": "=The AI extractor returned no usable data for the attached assessment PDF.\n\nClient: Client C\nSubject: {{ $('Extract Email Info').first().json.subject }}\n\nNothing was written to the sheet. Please review the PDF manually.",
+        "options": {}
+      },
+      "id": "10783b8e-27c8-44f4-a29e-2ebf919a4d06",
+      "name": "Alert - Extraction Failed2",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3568,
+        2992
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Workflow Config').first().json.config.Client CSheetId }}/values/{{ $('Workflow Config').first().json.config.applicantsSheetName }}!A1:AZ118",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2",
+        "options": {}
+      },
+      "id": "a343d2ae-86cb-47b7-bf87-7914c7b83627",
+      "name": "Read Headers2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3792,
+        2848
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"Prepare Data\": map the combined extraction onto the TRANSPOSED Applicants\n// template — column A = labels, each applicant gets ONE COLUMN (B, C, D, ...).\n// \"Read Headers\" already fetched the whole grid (Applicants!A1:AZ118) in one\n// call: column A holds the labels, row 1 holds the NAME row.\n// The mapper matches the sheet's own labels by section (DISC Natural /\n// Adaptive / Values / Dimensional Balance / Sales), so it keeps working even\n// if a label moves. Formula rows are NEVER written: Delta/Stress 15-19,\n// Values formulas 29-32, Value combos 34-52, World/Internal/Total 63/71/72.\nconst combined = $('Extracted Data2').first().json;\nconst cfg = $('Workflow Config').first().json.config;\nconst grid = ($input.first().json.values || []);\nconst labelAt = (r) => ((grid[r - 1] || [])[0] || '');\nconst nameRow = grid[0] || [];\n\nconst colLetter = (n) => { let s = ''; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };\nconst norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');\n\n// First free applicant column = first empty cell in the NAME row (row 1, B:AZ).\n// nameRow[0] is the \"NAME\" label itself, so scanning starts at index 1 (= B).\nlet colIndex = -1;\nfor (let i = 1; i < 52; i++) { if (!nameRow[i]) { colIndex = i + 1; break; } }\nif (colIndex < 2) throw new Error('No free applicant column left (B:AZ are all used).');\nconst col = colLetter(colIndex);\n\nconst SKIP_ROWS = new Set([15,16,17,18,19, 29,30,31,32,\n  34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52, 63,71,72]);\n\nconst dn = combined.discNatural || {}, da = combined.discAdaptive || {};\nconst vals = combined.values || {};\nconst db = combined.dimensionalBalance || {};\nconst valueByNorm = {\n  aesthetic: vals.aesthetic, economic: vals.economic,\n  individualistic: vals.individualistic, political: vals.political,\n  altruistic: vals.altruistic, altruist: vals.altruistic,\n  regulatory: vals.regulatory, theoretical: vals.theoretical,\n  external: db.external, internal: db.internal,\n  empathy: db.empathy, practicalthinking: db.practicalThinking,\n  systemsjudgment: db.systemsJudgment,\n  selfesteem: db.selfEsteem, selfesteemselfbelief: db.selfEsteem,\n  roleawareness: db.roleAwareness, selfdirection: db.selfDirection,\n  reliability: db.reliability,\n  externalpattern: combined.externalPattern, pattern: combined.externalPattern,\n};\nconst discByNorm = { decisive: 'decisive', interactive: 'interactive', stabilizing: 'stabilizing', cautious: 'cautious' };\nconst stageScoreByNorm = {};\nfor (const [k, v] of Object.entries(combined.stageScores || {})) stageScoreByNorm[norm(k)] = v;\nconst stageCompByNorm = {};\nfor (const [k, v] of Object.entries(combined.stageComponents || {})) stageCompByNorm[norm(k)] = v;\n\nconst updates = [];\nconst unmapped = [];\nlet section = '';\nlet salesSeenBlank = false;\nconst maxRow = grid.length;\nfor (let r = 1; r <= maxRow; r++) {\n  if (SKIP_ROWS.has(r)) continue;\n  const rawLabel = labelAt(r);\n  const label = norm(rawLabel);\n  if (!label) { if (section === 'sales') salesSeenBlank = true; continue; }\n  if (label.includes('discnatural')) { section = 'natural'; continue; }\n  if (label.includes('discadaptive')) { section = 'adaptive'; continue; }\n  if (label.includes('values')) { section = 'values'; continue; }\n  if (label.includes('dimensionalbalance')) { section = 'dimensional'; continue; }\n  if (label.includes('salesassessmentprofile')) { section = 'sales'; salesSeenBlank = false; continue; }\n  if (label === 'advancedinsights') { section = ''; continue; }\n\n  let value;\n  if (r === 1 && label === 'name') value = combined.candidateName;\n  else if (r === 2 && label === 'lastname') value = combined.candidateLastName;\n  else if ((section === 'natural' || section === 'adaptive') && label in discByNorm) {\n    const key = discByNorm[label];\n    value = section === 'natural' ? dn[key] : da[key];\n  }\n  else if (section === 'values' && label in valueByNorm) value = valueByNorm[label];\n  else if (section === 'dimensional' && label in valueByNorm) value = valueByNorm[label];\n  else if (section === 'sales') {\n    if (!salesSeenBlank && label in stageScoreByNorm) value = stageScoreByNorm[label];\n    else if (salesSeenBlank && label in stageCompByNorm) value = stageCompByNorm[label];\n    // Stage-name labels after the blank row are sub-headings — skipped.\n  }\n  if (value === undefined || value === null || value === '') {\n    if (value === null && (section === 'values' || section === 'dimensional')) {\n      unmapped.push(rawLabel + ' (row ' + r + '): value missing in the PDF');\n    }\n    continue;\n  }\n  updates.push({ range: cfg.applicantsSheetName + '!' + col + r, values: [[value]] });\n}\nif (updates.length === 0) throw new Error('Nothing mapped to the sheet — check the template labels.');\nconst warnings = (combined.warnings || []).concat(unmapped);\nreturn [{ json: {\n  ...combined,\n  spreadsheetId: cfg.Client CSheetId,\n  applicantsSheetName: cfg.applicantsSheetName,\n  rawSheetName: cfg.rawSheetName,\n  column: col, updates, mappedCount: updates.length, warnings,\n} }];\n"
+      },
+      "id": "b08e002f-30ef-4e53-97fc-64004abea459",
+      "name": "Prepare Data2",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4016,
+        2848
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $json.spreadsheetId }}/values:batchUpdate",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ valueInputOption: 'USER_ENTERED', data: $json.updates }) }}",
+        "options": {}
+      },
+      "id": "8c74d431-586e-427b-a9c5-e127e02f9c8a",
+      "name": "Send Data2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4224,
+        2848
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Prepare Data2').first().json.spreadsheetId }}/values/{{ $('Prepare Data2').first().json.rawSheetName }}!A:P:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ majorDimension: 'ROWS', values: [$('Prepare Data2').first().json.rawRow] }) }}",
+        "options": {}
+      },
+      "id": "033f1e34-735b-4490-9ee0-d9359715b251",
+      "name": "Append Raw Row2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4448,
+        2848
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Workflow Config').item.json.config.adminEmail }}",
+        "subject": "=✅ Assessment processed — {{ $('Extracted Data2').first().json.candidateName }} (Client C, column {{ $('Prepare Data2').first().json.column }})",
+        "emailType": "text",
+        "message": "=Assessment processed successfully.\n\nCandidate: {{ $('Extracted Data2').first().json.candidateName }}\nClient: Client C\nReport date: {{ $('Extracted Data2').first().json.reportDate }}\nColumn: {{ $('Prepare Data2').first().json.column }} (Applicants tab)\nCells written: {{ $('Prepare Data2').first().json.mappedCount }}\nRaw row appended: yes\n\nDISC Natural D/I/S/C: {{ $('Extracted Data2').first().json.discNatural.decisive }} / {{ $('Extracted Data2').first().json.discNatural.interactive }} / {{ $('Extracted Data2').first().json.discNatural.stabilizing }} / {{ $('Extracted Data2').first().json.discNatural.cautious }}\nDISC Adaptive D/I/S/C: {{ $('Extracted Data2').first().json.discAdaptive.decisive }} / {{ $('Extracted Data2').first().json.discAdaptive.interactive }} / {{ $('Extracted Data2').first().json.discAdaptive.stabilizing }} / {{ $('Extracted Data2').first().json.discAdaptive.cautious }}\nStress: {{ $('Extracted Data2').first().json.stress }}\nStrongest: {{ $('Extracted Data2').first().json.strongest }} ({{ $('Extracted Data2').first().json.strongestScore }})\nWeakest: {{ $('Extracted Data2').first().json.weakest }} ({{ $('Extracted Data2').first().json.weakestScore }})\nCoach first: {{ $('Extracted Data2').first().json.coachFirst }}\n\nWarnings:\n{{ $('Prepare Data2').first().json.warnings.join('\\n') || 'none' }}\n\nFormulas were not touched — Delta, Stress, Sales Power, Value Combos and Dimensional Balance totals computed themselves.",
+        "options": {}
+      },
+      "id": "77908a2f-6b65-4219-afc8-1f3c0779b2f8",
+      "name": "Send Success Summary2",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4672,
+        2848
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Gmail Trigger": {
+      "main": [
+        [
+          {
+            "node": "Workflow Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Workflow Config": {
+      "main": [
+        [
+          {
+            "node": "Extract Email Info",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Email Info": {
+      "main": [
+        [
+          {
+            "node": "Has PDF Link?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has PDF Link?": {
+      "main": [
+        [
+          {
+            "node": "Switch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert - No PDF Link Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch": {
+      "main": [
+        [
+          {
+            "node": "File Download",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "File Download1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "File Download2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "File Download": {
+      "main": [
+        [
+          {
+            "node": "Upload file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload file": {
+      "main": [
+        [
+          {
+            "node": "Extract from File1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File1": {
+      "main": [
+        [
+          {
+            "node": "Information Extractor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Information Extractor": {
+      "main": [
+        [
+          {
+            "node": "Extracted Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extracted Data": {
+      "main": [
+        [
+          {
+            "node": "Validate Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Extraction": {
+      "main": [
+        [
+          {
+            "node": "Read Headers",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert - Extraction Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Headers": {
+      "main": [
+        [
+          {
+            "node": "Prepare Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Data": {
+      "main": [
+        [
+          {
+            "node": "Send Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Data": {
+      "main": [
+        [
+          {
+            "node": "Append Raw Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Raw Row": {
+      "main": [
+        [
+          {
+            "node": "Send Success Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "File Download1": {
+      "main": [
+        [
+          {
+            "node": "Upload file1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload file1": {
+      "main": [
+        [
+          {
+            "node": "Extract from File2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File2": {
+      "main": [
+        [
+          {
+            "node": "Information Extractor1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Information Extractor1": {
+      "main": [
+        [
+          {
+            "node": "Extracted Data1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extracted Data1": {
+      "main": [
+        [
+          {
+            "node": "Validate Extraction1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Extraction1": {
+      "main": [
+        [
+          {
+            "node": "Read Headers1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert - Extraction Failed1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Headers1": {
+      "main": [
+        [
+          {
+            "node": "Prepare Data1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Data1": {
+      "main": [
+        [
+          {
+            "node": "Send Data1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Data1": {
+      "main": [
+        [
+          {
+            "node": "Append Raw Row1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Raw Row1": {
+      "main": [
+        [
+          {
+            "node": "Send Success Summary1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "File Download2": {
+      "main": [
+        [
+          {
+            "node": "Upload file2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload file2": {
+      "main": [
+        [
+          {
+            "node": "Extract from File3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File3": {
+      "main": [
+        [
+          {
+            "node": "Information Extractor2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Information Extractor2": {
+      "main": [
+        [
+          {
+            "node": "Extracted Data2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extracted Data2": {
+      "main": [
+        [
+          {
+            "node": "Validate Extraction2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Extraction2": {
+      "main": [
+        [
+          {
+            "node": "Read Headers2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert - Extraction Failed2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Headers2": {
+      "main": [
+        [
+          {
+            "node": "Prepare Data2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Data2": {
+      "main": [
+        [
+          {
+            "node": "Send Data2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Data2": {
+      "main": [
+        [
+          {
+            "node": "Append Raw Row2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Raw Row2": {
+      "main": [
+        [
+          {
+            "node": "Send Success Summary2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "nodeGroups": [],
+  "id": "IVl9vaQcefZuk7VD",
+  "tags": []
+}

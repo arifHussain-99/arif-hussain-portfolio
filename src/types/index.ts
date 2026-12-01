@@ -42,6 +42,7 @@ export type Project = {
   lessons?: string[];
   githubUrl?: string;
   liveUrl?: string;
+  workflowFile?: string;
   image?: string;
 };
 
